@@ -203,7 +203,7 @@ Each service owns its own `entity`, `dto`, `mapper`, `repository`, `service`, an
 | Caching | Redis 7 |
 | ORM | Spring Data JPA / Hibernate |
 | Migrations | Flyway |
-| Auth | Spring Security + JWT (jjwt 0.12.6) |
+| Auth | Spring Security + JWT (jjwt 0.13, RS256) |
 | Mapping | MapStruct 1.6 |
 | Validation | Jakarta Bean Validation |
 | Docs | SpringDoc OpenAPI / Swagger UI (schedule, checkin) |
@@ -518,8 +518,8 @@ cd skyline
 
 # Create your environment file
 cp .env.example .env
-# Edit .env and set JWT_SECRET, SKYLINE_INTERNAL_API_KEY, POSTGRES_PASSWORD and REDIS_PASSWORD
-# (each: openssl rand -hex 32)
+# Edit .env and set SKYLINE_INTERNAL_API_KEY, POSTGRES_PASSWORD and REDIS_PASSWORD
+# (each: openssl rand -hex 32), and the JWT key pair (see "JWT signing keys" below)
 
 # Build and start everything (infrastructure + all services)
 docker compose up --build --wait   # returns once every service reports healthy
@@ -538,7 +538,7 @@ cd skyline
 docker compose up -d auth-db fleet-db route-db schedule-db reservation-db checkin-db crew-db notification-db redis kafka mailpit
 
 # Configure secrets (see .env.example) and export them in each terminal
-cp .env.example .env   # then fill in JWT_SECRET, SKYLINE_INTERNAL_API_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD
+cp .env.example .env   # then fill in the JWT key pair, SKYLINE_INTERNAL_API_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD
 set -a; source .env; set +a
 
 # Build all modules
@@ -623,11 +623,12 @@ Each service reads configuration from its own `application.yml`. Infrastructure 
 | `REDIS_HOST` | Redis host | `localhost` |
 | `REDIS_PORT` | Redis port | `6379` |
 | `REDIS_PASSWORD` | **Required by compose.** Redis `requirepass`; used by fleet, route, crew (caches), reservation (seat holds) and the gateway (rate limits) | — (compose refuses to start) |
-| `JWT_SECRET` | **Required.** HS256 signing key, min 32 bytes, identical across services | — (startup fails) |
+| `JWT_PUBLIC_KEY` | **Required** by every service. RSA public key (X.509 `BEGIN PUBLIC KEY` PEM, ≥ 2048 bits) that access tokens are verified with | — (startup fails) |
+| `JWT_PRIVATE_KEY` | **Required** by skyline-auth, and given to no other service. RSA private key (PKCS#8 `BEGIN PRIVATE KEY` PEM) that tokens are signed with; must match `JWT_PUBLIC_KEY` | — (startup fails) |
 | `SKYLINE_INTERNAL_API_KEY` | **Required.** Shared service-to-service key (grants `ROLE_SERVICE`), min 32 bytes | — (startup fails) |
 | `KAFKA_BOOTSTRAP_SERVERS` | Kafka brokers | `localhost:9092` |
-| `JWT_EXPIRY_MS` | Access token TTL in ms | `900000` |
-| `JWT_REFRESH_EXPIRY_MS` | Refresh token TTL in ms | `604800000` |
+| `JWT_EXPIRY_MS` | (auth) Access token TTL in ms | `900000` |
+| `JWT_REFRESH_EXPIRY_MS` | (auth) Refresh token TTL in ms | `604800000` |
 | `FLEET_SERVICE_URL` | Fleet service base URL | `http://localhost:8081` |
 | `ROUTE_SERVICE_URL` | Route service base URL | `http://localhost:8082` |
 | `CREW_SERVICE_URL` | Crew service base URL | `http://localhost:8086` |
@@ -652,6 +653,19 @@ Each service reads configuration from its own `application.yml`. Infrastructure 
 | `SKYLINE_KAFKA_CONSUMERRETRY_*` | (reservation, notification) `INITIALINTERVAL`, `MULTIPLIER`, `MAXINTERVAL`, `MAXELAPSEDTIME` (`skyline.kafka.consumer-retry.*`): how a failing record is retried before it is dead-lettered | `1s`, `2`, `60s`, `5m` |
 
 > Public registration always creates `PASSENGER` accounts. Set `SKYLINE_ADMIN_EMAIL` / `SKYLINE_ADMIN_PASSWORD` on the auth service to bootstrap the first `ADMIN`, who can then create further `STAFF` and `ADMIN` accounts with `POST /users`.
+
+#### JWT signing keys
+
+Tokens are signed with RS256. skyline-auth alone holds the private key and signs; every service verifies with the public key, so a compromised service can read tokens but not mint them (an ADMIN token, say). Tokens carry `iss: skyline-auth` and `aud: skyline`, and the services reject any token without both, or signed with any other key or algorithm (the HS256 tokens of older versions included). Generate one key pair per deployment and append it to `.env`:
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt-private.pem   # PKCS#8: skyline-auth only
+openssl pkey -in jwt-private.pem -pubout -out jwt-public.pem                        # every service
+printf 'JWT_PRIVATE_KEY="%s"\nJWT_PUBLIC_KEY="%s"\n' "$(cat jwt-private.pem)" "$(cat jwt-public.pem)" >> .env
+rm jwt-private.pem jwt-public.pem   # or keep the private key somewhere safe, never in the repository
+```
+
+Compose passes `JWT_PRIVATE_KEY` to `auth-service` only, and `JWT_PUBLIC_KEY` to every service. (Started from a shell that sourced `.env`, every service sees both, but only skyline-auth reads the private key.) A service refuses to start if its key is missing or is not an RSA key of at least 2048 bits, and skyline-auth also if its private key doesn't belong to the public key. A new key pair signs everyone out: their tokens no longer verify. The tests use a TEST ONLY pair kept in skyline-common's tests (`TestJwtKeys`); never configure it anywhere.
 
 ---
 
@@ -703,7 +717,7 @@ check-in and seat assignment, flight cancellation over Kafka, crew manifests and
 It only runs with the `e2e` profile and needs the stack to be up:
 
 ```bash
-cp .env.example .env            # set the secrets, SKYLINE_ADMIN_EMAIL and SKYLINE_ADMIN_PASSWORD, and raise
+cp .env.example .env            # set the secrets (and the JWT key pair), SKYLINE_ADMIN_EMAIL and SKYLINE_ADMIN_PASSWORD, and raise
                                 # SKYLINE_RATE_LIMIT_REPLENISH / _BURST (e.g. 1000 / 2000): the suite logs in a lot
 set -a; source .env; set +a
 docker compose up -d --build --wait
@@ -716,7 +730,7 @@ Override the target with `-Dskyline.e2e.baseUrl=...` if the gateway is not on `l
 The suite connects to the auth database on `localhost:5433` with `POSTGRES_PASSWORD` from the environment.
 
 CI runs `./mvnw -B verify` on every push and PR to `main`, then an `e2e` job that boots the stack with
-throwaway secrets (and high rate limits) and runs the end-to-end suite. A `web` job lints, type-checks,
+throwaway secrets and JWT key pair (and high rate limits) and runs the end-to-end suite. A `web` job lints, type-checks,
 unit-tests and builds `skyline-web` and runs its Playwright suite against the mocked API. CodeQL scans the
 Java and TypeScript code, and Dependabot proposes weekly dependency updates.
 

@@ -113,11 +113,23 @@ jobs:
 
       - name: Generate throwaway secrets for this run
         run: |
-          for name in JWT_SECRET SKYLINE_INTERNAL_API_KEY SKYLINE_ADMIN_PASSWORD POSTGRES_PASSWORD REDIS_PASSWORD; do
+          for name in SKYLINE_INTERNAL_API_KEY SKYLINE_ADMIN_PASSWORD POSTGRES_PASSWORD REDIS_PASSWORD; do
             value="$(openssl rand -hex 32)"
             echo "::add-mask::$value"
             echo "$name=$value" >> "$GITHUB_ENV"
           done
+          # The JWT key pair (compose gives the private key to auth-service only). A mask matches one line, so
+          # every line of the private key is masked. Multi-line values go to $GITHUB_ENV as heredocs.
+          key_dir="$(mktemp -d)"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$key_dir/private.pem"
+          openssl pkey -in "$key_dir/private.pem" -pubout -out "$key_dir/public.pem"
+          grep -v -- '-----' "$key_dir/private.pem" | while read -r line; do echo "::add-mask::$line"; done
+          delimiter="EOF_$(openssl rand -hex 16)"
+          {
+            echo "JWT_PRIVATE_KEY<<$delimiter"; cat "$key_dir/private.pem"; echo "$delimiter"
+            echo "JWT_PUBLIC_KEY<<$delimiter"; cat "$key_dir/public.pem"; echo "$delimiter"
+          } >> "$GITHUB_ENV"
+          rm -r "$key_dir"
 
       - name: Start the stack
         # --wait returns once every service's healthcheck passes (or fails the step if one never does).

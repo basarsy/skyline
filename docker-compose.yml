@@ -14,10 +14,11 @@ x-postgres-env: &postgres-env
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required — copy .env.example to .env and set a value}
 
 # Shared by every Java service. Each one's image has a healthcheck on /actuator/health/readiness (see Dockerfile).
+# JWT_PUBLIC_KEY only verifies tokens; the private key that signs them goes to auth-service alone (below).
 x-service-env: &service-env
   DATABASE_USERNAME: skyline_user
   DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required — copy .env.example to .env and set a value}
-  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required — copy .env.example to .env and set a value}
+  JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?JWT_PUBLIC_KEY is required — copy .env.example to .env and generate the key pair}
   SKYLINE_INTERNAL_API_KEY: ${SKYLINE_INTERNAL_API_KEY:?SKYLINE_INTERNAL_API_KEY is required — copy .env.example to .env and set a value}
 
 x-redis-env: &redis-env
@@ -189,6 +190,8 @@ services:
     environment:
       <<: *service-env
       DATABASE_URL: jdbc:postgresql://auth-db:5432/skyline_auth
+      # Signs every token: given to this service only, never to x-service-env.
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY is required — copy .env.example to .env and generate the key pair}
       SKYLINE_ADMIN_EMAIL: ${SKYLINE_ADMIN_EMAIL:-}
       SKYLINE_ADMIN_PASSWORD: ${SKYLINE_ADMIN_PASSWORD:-}
     depends_on:
