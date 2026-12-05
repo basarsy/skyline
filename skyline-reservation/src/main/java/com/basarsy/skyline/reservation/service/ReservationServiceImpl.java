@@ -17,6 +17,7 @@ import com.basarsy.skyline.reservation.dto.AncillaryPurchaseRequest;
 import com.basarsy.skyline.reservation.entity.ReservationAncillary;
 import com.basarsy.skyline.reservation.entity.SalesChannel;
 import com.basarsy.skyline.reservation.event.BookingEvents;
+import com.basarsy.skyline.reservation.listener.FlightCancellationListener;
 import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -88,6 +89,7 @@ public class ReservationServiceImpl implements ReservationService {
     private final ReservationAncillaryRepository ancillaryRepository;
     private final AncillaryService ancillaryService;
     private final BookingEvents bookingEvents;
+    private final FlightCancellationListener flightCancellations;
     private final Clock clock;
 
     @Override
@@ -101,6 +103,7 @@ public class ReservationServiceImpl implements ReservationService {
         FareType fareType = request.fareType() == null ? FareType.STANDARD : request.fareType();
         Reservation saved = createReservation(flight, request.passenger(), request.cabinClass(), fareType,
                 currentUserId, null, contactEmail(request.contactEmail()), seatClaim);
+        refuseIfCancelledMeanwhile(flight.getId());
         bookingEvents.booked(saved.getId(), List.of(new BookingEvents.Booked(saved, flight)));
         return enrichReservationResponse(saved, flight);
     }
@@ -163,6 +166,8 @@ public class ReservationServiceImpl implements ReservationService {
                 total = total.add(reservation.getTotalPrice());
             }
         }
+        // After every leg's seats are claimed, as close to the commit as the booking gets.
+        request.legs().forEach(leg -> refuseIfCancelledMeanwhile(leg.flightId()));
         // Totals include seats and add-ons bought above, so the event is recorded last.
         bookingEvents.booked(groupId, events);
         return new GroupReservationResponse(groupId, booked, total, pricing.currency());
@@ -252,6 +257,17 @@ public class ReservationServiceImpl implements ReservationService {
             throw refused;
         }
         return claimIds;
+    }
+
+    /**
+     * The flight may be cancelled after its seat was claimed. Its cancellation event then finds no booking to
+     * cancel (this one is not committed yet), and the booking would commit as CONFIRMED on a cancelled flight.
+     * Refusing it rolls the transaction back, and the claim's give-back runs.
+     */
+    private void refuseIfCancelledMeanwhile(UUID flightId) {
+        if (scheduleClient.getFlight(flightId).getStatus() == FlightStatus.CANCELLED) {
+            throw new SkylineException("This flight was cancelled while it was being booked", HttpStatus.CONFLICT);
+        }
     }
 
     /**
@@ -364,6 +380,14 @@ public class ReservationServiceImpl implements ReservationService {
         }
         
         FlightResponse flight = scheduleClient.getFlight(reservation.getFlightId());
+        if (flight.getStatus() == FlightStatus.CANCELLED) {
+            // A booking that committed after the flight's cancellation event was handled (or one whose event has
+            // not arrived yet) ends as that event ends the others: every add-on refunded, and no seat to give back
+            // (the schedule service released every claim on the flight when it cancelled it). Doing the event's
+            // work for the whole flight is safe: repeating it changes nothing.
+            flightCancellations.cancelAllOnFlight(reservation.getFlightId());
+            return;
+        }
         if (flight.getStatus() != FlightStatus.SCHEDULED && flight.getStatus() != FlightStatus.DELAYED) {
             throw new SkylineException("Cannot cancel reservation for a flight that has departed or is boarding", HttpStatus.BAD_REQUEST);
         }
