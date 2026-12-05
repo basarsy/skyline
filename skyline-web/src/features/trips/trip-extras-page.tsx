@@ -1,12 +1,13 @@
 import * as React from 'react'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, CircleAlert } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 
 import { Page } from '@/components/layout/app-shell'
-import { ErrorState, LoadingRegion, SkeletonCard } from '@/components/skyline/states'
+import { EmptyState, ErrorState, LoadingRegion, SkeletonCard } from '@/components/skyline/states'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/cn'
 import { useDocumentTitle } from '@/lib/hooks'
+import { manageBlocker } from '@/lib/manage-booking'
 import { ReservationExtras, ReservationSeatPicker } from '@/features/seats/reservation-extras'
 import { useReservation } from './queries'
 
@@ -17,6 +18,7 @@ export function Component() {
   const { reservationId } = useParams()
   const { data: reservation, isPending, isError, error, refetch } = useReservation(reservationId)
   const [tab, setTab] = React.useState<(typeof TABS)[number]>('Seat')
+  const blocker = reservation ? manageBlocker(reservation) : null
   useDocumentTitle(reservation ? `Seat and bags · ${reservation.pnr}` : 'Seat and bags')
 
   return (
@@ -33,6 +35,17 @@ export function Component() {
         </LoadingRegion>
       ) : isError ? (
         <ErrorState error={error} onRetry={() => void refetch()} />
+      ) : blocker ? (
+        <EmptyState
+          icon={<CircleAlert strokeWidth={1.75} aria-hidden />}
+          title="This booking can’t be changed"
+          description={blocker}
+          action={
+            <Button variant="outline" onClick={() => void refetch()}>
+              Refresh
+            </Button>
+          }
+        />
       ) : (
         <>
           <div className="flex flex-col gap-2">
