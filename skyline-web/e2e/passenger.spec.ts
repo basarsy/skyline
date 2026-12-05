@@ -139,7 +139,7 @@ test('a flight more than 48h away shows the countdown, and cancelling frees the 
   await expect.poll(seats).toBe(seatsBefore)
 })
 
-test('a name with digits or a link is refused before booking', async ({ page }) => {
+test('a name with digits or a domain is refused before booking', async ({ page }) => {
   test.skip(live, 'Mocked data')
   await freshApp(page)
   await register(page, uniqueEmail('names'))
@@ -148,13 +148,14 @@ test('a name with digits or a link is refused before booking', async ({ page }) 
   await page.getByRole('button', { name: 'Continue' }).first().click()
 
   await page.getByLabel('First name').fill('Ada2')
-  await page.getByLabel('Last name').fill('Visit http://evil.example')
+  // A bare domain is a link in most mail clients, so a period must be followed by a space or end the name.
+  await page.getByLabel('Last name').fill('Win a prize at evil.com')
   await page.getByRole('button', { name: 'Choose seats' }).first().click()
   await expect(page.getByLabel('First name')).toHaveAccessibleDescription(/Start with a letter/)
   await expect(page.getByLabel('Last name')).toHaveAccessibleDescription(/Start with a letter/)
 
-  await page.getByLabel('First name').fill('Zoë')
-  await page.getByLabel('Last name').fill('O’Brien-Smith')
+  await page.getByLabel('First name').fill('Zoë J. R.')
+  await page.getByLabel('Last name').fill('O’Brien-Smith Jr.')
   await expect(page.getByLabel('First name')).not.toHaveAccessibleDescription(/Start with a letter/)
   await expect(page.getByLabel('Last name')).not.toHaveAccessibleDescription(/Start with a letter/)
 })

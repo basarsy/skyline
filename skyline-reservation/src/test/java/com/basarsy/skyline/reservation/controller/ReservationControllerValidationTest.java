@@ -67,14 +67,14 @@ class ReservationControllerValidationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"Ada", "Zoë", "José", "Mary-Jane", "O'Brien", "D’Arcy", "St. John", "Nguyễn Văn",
-            "Björk Guðmundsdóttir", "Αλέξανδρος", "Мария"})
+            "Björk Guðmundsdóttir", "Αλέξανδρος", "Мария", "J. R.", "Jr.", "Martin Luther King Jr."})
     void aRealNameIsAccepted(String name) throws Exception {
         book(passenger(name, name, "P123", "TR")).andExpect(status().isCreated());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"Ada2", "R2D2", "http://evil.example", "evil.example/win", "Click: here", "-Ada", " Ada",
-            "'Ada", ".Ada", "<b>Ada</b>", "Ada!"})
+            "'Ada", ".Ada", "<b>Ada</b>", "Ada!", "Win a prize at evil.com", "evil.com", "St.John", "Ada.."})
     void aFirstNameThatIsNotANameIsRejected(String name) throws Exception {
         book(passenger(name, "Lovelace", "P123", "TR"))
                 .andExpect(status().isBadRequest())

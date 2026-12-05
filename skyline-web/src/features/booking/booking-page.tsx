@@ -45,10 +45,12 @@ type Step = 0 | 1 | 2 | 3 | 4
 
 /**
  * The server's rule for names (they are printed in the emails we send): a letter in any script, then letters,
- * combining marks, spaces, hyphens, apostrophes and periods. No digits or links.
+ * combining marks, spaces, hyphens, apostrophes and periods. No digits or links: a period must be followed by a
+ * space or end the name ("J. R.", "Jr."), so a bare domain such as "evil.com" (which mail clients link) is refused.
  */
-const NAME_PATTERN = /^\p{L}[\p{L}\p{M} '’.-]*$/u
-const NAME_MESSAGE = 'Start with a letter; use only letters, spaces, hyphens, apostrophes and periods'
+const NAME_PATTERN = /^\p{L}(?:[\p{L}\p{M} '’-]|\.(?= |$))*$/u
+const NAME_MESSAGE =
+  'Start with a letter; use only letters, spaces, hyphens, apostrophes and periods (each followed by a space or ending the name)'
 const passengerSchema = z.object({
   firstName: z
     .string()

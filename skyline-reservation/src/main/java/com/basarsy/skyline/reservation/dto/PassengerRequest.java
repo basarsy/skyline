@@ -35,7 +35,9 @@ public record PassengerRequest(
         @Size(max = 64)
         String nationality
 ) {
-    static final String NAME = "\\p{L}[\\p{L}\\p{M} '’.-]*";
-    static final String NAME_MESSAGE =
-            "must start with a letter and contain only letters, spaces, hyphens, apostrophes and periods";
+    // A period must end the name or be followed by a space ("J. R.", "St. John", "Jr."), so a name can't carry a
+    // bare domain such as "evil.com", which mail clients turn into a link.
+    static final String NAME = "\\p{L}(?:[\\p{L}\\p{M} '’-]|\\.(?= |$))*";
+    static final String NAME_MESSAGE = "must start with a letter and contain only letters, spaces, hyphens, "
+            + "apostrophes and periods (each followed by a space or ending the name)";
 }
