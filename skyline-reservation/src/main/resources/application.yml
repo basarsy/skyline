@@ -62,6 +62,13 @@ skyline:
     hold-ttl: ${SKYLINE_SEAT_HOLD_TTL:PT15M}
     # How long a fetched aircraft layout is reused before asking the fleet service again.
     layout-cache-ttl: PT5M
+  # Retries of seat releases that failed while the schedule service was unreachable (SeatReleaseRetrier).
+  seat-releases:
+    retry-interval: PT10S
+    batch-size: 50
+    retry-backoff: 5s
+    max-retry-backoff: 10m
+    error-after-attempts: 10
   # Transactional outbox for booking events (skyline-common, see OutboxPublisher).
   outbox:
     enabled: true

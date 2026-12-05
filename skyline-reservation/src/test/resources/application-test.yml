@@ -22,3 +22,6 @@ skyline:
   outbox:
     # No broker in these tests: rows are written, nothing sends them.
     scheduling-enabled: false
+  seat-releases:
+    # Tests drive the retrier by hand.
+    retry-interval: PT1H

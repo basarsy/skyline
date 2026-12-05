@@ -68,7 +68,7 @@ class ReservationServiceImplTest {
             reservationRepository, passengerRepository, scheduleClient, reservationMapper, passengerMapper, new PricingProperties("EUR"), mock(CabinInventory.class),
             mock(SeatLayoutProvider.class), mock(SeatPricing.class), mock(SeatSelectionService.class),
             mock(com.basarsy.skyline.reservation.repository.ReservationAncillaryRepository.class),
-            mock(AncillaryService.class), bookingEvents, flightCancellations, CLOCK);
+            mock(AncillaryService.class), bookingEvents, flightCancellations, mock(SeatReleaseRetrier.class), CLOCK);
 
     @BeforeEach
     void setUp() {

@@ -90,6 +90,7 @@ public class ReservationServiceImpl implements ReservationService {
     private final AncillaryService ancillaryService;
     private final BookingEvents bookingEvents;
     private final FlightCancellationListener flightCancellations;
+    private final SeatReleaseRetrier seatReleases;
     private final Clock clock;
 
     @Override
@@ -526,13 +527,18 @@ public class ReservationServiceImpl implements ReservationService {
 
     /** By claim when there is one; bookings made before claims existed give the seat back with an increment. */
     private void releaseSeat(UUID flightId, UUID claimId, String reason) {
-        release(flightId, claimId, reason, () -> {
-            if (claimId != null) {
-                scheduleClient.releaseSeat(flightId, claimId);
-            } else {
-                scheduleClient.incrementSeat(flightId);
-            }
-        });
+        if (claimId != null) {
+            release(flightId, List.of(claimId), reason, () -> scheduleClient.releaseSeat(flightId, claimId));
+            return;
+        }
+        try {
+            scheduleClient.incrementSeat(flightId);
+        } catch (Exception ex) {
+            // Not retried: an increment whose response was lost may have landed, and repeating it would add a seat
+            // that doesn't exist. Logged with a stable marker so the seat count can be reconciled.
+            log.error("SEAT_RELEASE_FAILED flightId={} claims=none reason={}: seat inventory needs reconciliation",
+                    flightId, reason, ex);
+        }
     }
 
     private void releaseSeats(UUID flightId, List<UUID> claimIds, String reason) {
@@ -540,14 +546,29 @@ public class ReservationServiceImpl implements ReservationService {
                 () -> scheduleClient.releaseSeats(flightId, new ScheduleClient.SeatClaims(claimIds)));
     }
 
-    private void release(UUID flightId, Object claims, String reason, Runnable call) {
+    /**
+     * Runs after the transaction finished, so there is nothing left to roll back. A release that fails is queued
+     * and retried until it goes through (see {@link SeatReleaseRetrier}); releasing a claim again is safe.
+     */
+    private void release(UUID flightId, List<UUID> claimIds, String reason, Runnable call) {
         try {
             call.run();
         } catch (Exception ex) {
-            // Runs after the transaction finished, so there is nothing left to roll back. Log loudly with a
-            // stable marker so the seat count can be reconciled; releasing a claim again is safe.
-            log.error("SEAT_RELEASE_FAILED flightId={} claims={} reason={}: seat inventory needs reconciliation",
-                    flightId, claims, reason, ex);
+            if (SeatReleaseRetrier.nothingToRelease(ex)) {
+                log.warn("Seat release flightId={} claims={} reason={} answered {}: nothing to give back", flightId,
+                        claimIds, reason, ex.getMessage());
+                return;
+            }
+            try {
+                seatReleases.enqueue(flightId, claimIds, ex);
+                log.warn("SEAT_RELEASE_QUEUED flightId={} claims={} reason={}: retried later ({})", flightId,
+                        claimIds, reason, ex.toString());
+            } catch (RuntimeException queueFailed) {
+                // The database is out too: log loudly with a stable marker so the seat count can be reconciled.
+                ex.addSuppressed(queueFailed);
+                log.error("SEAT_RELEASE_FAILED flightId={} claims={} reason={}: seat inventory needs reconciliation",
+                        flightId, claimIds, reason, ex);
+            }
         }
     }
 
