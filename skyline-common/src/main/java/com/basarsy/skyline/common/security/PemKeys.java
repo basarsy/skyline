@@ -55,7 +55,7 @@ public final class PemKeys {
         if (from < 0 || to < from) {
             throw new IllegalArgumentException("expected a PEM between '" + begin + "' and '" + end + "'");
         }
-        var body = pem.substring(from + begin.length(), to).replace("\n", "").replaceAll("\s", "");
+        var body = pem.substring(from + begin.length(), to).replace("\\n", "").replaceAll("\\s+", "");
         try {
             return Base64.getDecoder().decode(body);
         } catch (IllegalArgumentException ex) {

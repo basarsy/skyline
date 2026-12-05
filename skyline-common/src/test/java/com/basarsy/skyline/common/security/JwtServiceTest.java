@@ -71,6 +71,14 @@ class JwtServiceTest {
     }
 
     @Test
+    void aTokenSignedWithSkylineAuthsKeyButNotWithRs256IsRejected() {
+        assertRejected(TestJwtTokens.accessTokenBuilder(USER)
+                .signWith(TestJwtKeys.privateKey(), Jwts.SIG.RS512).compact());
+        assertRejected(TestJwtTokens.accessTokenBuilder(USER)
+                .signWith(TestJwtKeys.privateKey(), Jwts.SIG.PS256).compact());
+    }
+
+    @Test
     void anUnsignedTokenIsRejected() {
         var token = Jwts.builder()
                 .subject("pax@skyline.test")

@@ -34,6 +34,8 @@ public class JwtService {
 
     public JwtService(JwtProperties jwtProperties) {
         this.parser = Jwts.parser()
+                // RS256 only, what skyline-auth signs with: no other algorithm the RSA key could also verify.
+                .sig().clear().add(Jwts.SIG.RS256).and()
                 .verifyWith(jwtProperties.verificationKey())
                 .requireIssuer(ISSUER)
                 .requireAudience(AUDIENCE)
