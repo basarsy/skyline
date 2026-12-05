@@ -385,7 +385,7 @@ POST   /notifications/{id}/read    Mark one read (someone else's: 404)          
 POST   /notifications/read-all     Mark all read                                             [signed in]
 ```
 
-Bookings (`POST /reservations`, `POST /reservations/group`) take an optional `contactEmail`: where the confirmation and flight changes are emailed. It defaults to the account's email and is left out of the public PNR view.
+The confirmation, reminders and flight changes for a booking (`POST /reservations`, `POST /reservations/group`) are emailed to the booker's account address, which is left out of the public PNR view. A `contactEmail` in the request is ignored for passengers, so a free account can't have Skyline email someone else; only a STAFF or ADMIN caller's is used. Passenger first and last names must start with a letter and contain only letters (any script), combining marks, spaces, hyphens, apostrophes and periods, at most 128 characters; passport number and nationality at most 64. Anything else is a 400 with field errors.
 
 ### Dates and times
 

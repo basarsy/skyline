@@ -27,7 +27,8 @@ test('register, search, book, check in and get a boarding pass', async ({ page, 
   test.slow()
   const flight = await bookableFlight(request, 24)
   await freshApp(page)
-  await register(page, uniqueEmail('pax'))
+  const email = uniqueEmail('pax')
+  await register(page, email)
 
   // Search IST → LHR on the flight's date in Istanbul.
   await page.goto('/')
@@ -71,6 +72,7 @@ test('register, search, book, check in and get a boarding pass', async ({ page, 
   await page.getByRole('button', { name: 'Review booking' }).first().click()
 
   await expect(page.getByRole('heading', { name: 'Review your booking' })).toBeVisible()
+  await expect(page.getByText(`Updates go to ${email}`)).toBeVisible()
   await expect(page.getByText('Assigned at check-in')).toBeVisible()
   await expect(page.getByText('Checked bag 30 kg')).toBeVisible()
   await page.getByRole('button', { name: 'Confirm booking' }).first().click()
@@ -135,6 +137,26 @@ test('a flight more than 48h away shows the countdown, and cancelling frees the 
   await expect(page.getByRole('button', { name: 'Cancel booking' })).toHaveCount(0)
   // The seat went back.
   await expect.poll(seats).toBe(seatsBefore)
+})
+
+test('a name with digits or a link is refused before booking', async ({ page }) => {
+  test.skip(live, 'Mocked data')
+  await freshApp(page)
+  await register(page, uniqueEmail('names'))
+  await page.goto(`/book/f0000000-0000-4000-8000-000000000001?cabin=ECONOMY`)
+  await expect(page.getByRole('heading', { name: 'Choose your cabin' })).toBeVisible()
+  await page.getByRole('button', { name: 'Continue' }).first().click()
+
+  await page.getByLabel('First name').fill('Ada2')
+  await page.getByLabel('Last name').fill('Visit http://evil.example')
+  await page.getByRole('button', { name: 'Choose seats' }).first().click()
+  await expect(page.getByLabel('First name')).toHaveAccessibleDescription(/Start with a letter/)
+  await expect(page.getByLabel('Last name')).toHaveAccessibleDescription(/Start with a letter/)
+
+  await page.getByLabel('First name').fill('Zoë')
+  await page.getByLabel('Last name').fill('O’Brien-Smith')
+  await expect(page.getByLabel('First name')).not.toHaveAccessibleDescription(/Start with a letter/)
+  await expect(page.getByLabel('Last name')).not.toHaveAccessibleDescription(/Start with a letter/)
 })
 
 test('booking works with the keyboard only', async ({ page }) => {

@@ -1091,7 +1091,8 @@ export const handlers = [
             refundable: leg.fareType === 'FLEX' || product.alwaysRefundable,
           })
         }
-        reservation.contactEmail = body.contactEmail?.trim() || user!.email
+        // Like the server: a passenger's booking always goes to their account's email.
+        reservation.contactEmail = user!.email
         db.reservations.push(reservation)
         booked.push(withFlight(reservation))
       })

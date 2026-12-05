@@ -41,7 +41,7 @@ class NotificationsIT extends E2eTest {
                 .extract().path("data.content.link");
         assertThat(links).contains("/trips/" + booking.id());
 
-        // The contact email defaulted to the account's; Mailpit holds what was sent to it.
+        // A passenger's booking is emailed to their account's address; Mailpit holds what was sent to it.
         Awaitility.await("emails in Mailpit")
                 .atMost(Duration.ofSeconds(60))
                 .pollInterval(Duration.ofSeconds(2))

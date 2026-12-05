@@ -254,9 +254,14 @@ public class ReservationServiceImpl implements ReservationService {
         return claimIds;
     }
 
-    /** Where messages about a new booking go: the one given, else the account's email. */
+    /**
+     * Where messages about a new booking go. A passenger's go to their own account's email, whatever they send:
+     * accounts are free and bookings unpaid, so honouring a given address would let anyone have Skyline email
+     * strangers. Staff booking for a customer (at the counter) may give the customer's address; else their own.
+     */
     private static String contactEmail(String requested) {
-        return requested != null && !requested.isBlank() ? requested.trim() : CallerAccess.currentUserEmail();
+        return CallerAccess.isStaffOrAdmin() && requested != null && !requested.isBlank() ? requested.trim()
+                : CallerAccess.currentUserEmail();
     }
 
     private Reservation createReservation(FlightResponse flight, PassengerRequest passengerRequest, CabinClass cabin,

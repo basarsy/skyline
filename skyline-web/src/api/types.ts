@@ -349,7 +349,7 @@ export interface GroupReservationRequest {
   legs: { flightId: UUID; cabinClass: CabinClass; fareType: FareType }[]
   seats?: { passengerIndex: number; flightId: UUID; seatNumber: string }[]
   extras?: { passengerIndex: number; flightId: UUID; productCode: string; quantity: number }[]
-  /** Where the confirmation and flight changes are sent; the account's email when omitted. */
+  /** Where the confirmation and flight changes are sent: honoured for staff only; a passenger's booking always goes to the account's email. */
   contactEmail?: string
 }
 /** An entry of the in-app inbox (skyline-notification). */

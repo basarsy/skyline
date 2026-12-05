@@ -208,7 +208,41 @@ class ReservationServiceImplTest {
     }
 
     @Test
-    void aGivenContactEmailIsKept() {
+    void aContactEmailGivenByAPassengerIsIgnoredForTheirAccountsEmail() {
+        when(reservationRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(reservationMapper.toResponse(any())).thenReturn(new com.basarsy.skyline.reservation.dto.ReservationResponse());
+        var saved = org.mockito.ArgumentCaptor.forClass(Reservation.class);
+        var base = request();
+
+        service.bookFlight(new ReservationRequest(base.flightId(), base.passenger(), base.cabinClass(), null,
+                "stranger@example.com"));
+
+        verify(reservationRepository).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getContactEmail()).isEqualTo("pax@test.local");
+        verify(bookingEvents).booked(any(), org.mockito.ArgumentMatchers.argThat(list ->
+                "pax@test.local".equals(list.get(0).reservation().getContactEmail())));
+    }
+
+    @Test
+    void aContactEmailGivenByAPassengerForAGroupIsIgnoredForTheirAccountsEmail() {
+        when(reservationRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(reservationMapper.toResponse(any())).thenReturn(new com.basarsy.skyline.reservation.dto.ReservationResponse());
+        var saved = org.mockito.ArgumentCaptor.forClass(Reservation.class);
+
+        service.bookGroup(new com.basarsy.skyline.reservation.dto.GroupReservationRequest(
+                List.of(request().passenger(), new PassengerRequest("Bo", "Lovelace", "P456", LocalDate.of(2015, 1, 1), "TR")),
+                List.of(new com.basarsy.skyline.reservation.dto.GroupReservationRequest.Leg(FLIGHT_ID, CabinClass.ECONOMY, null)),
+                null, null, "stranger@example.com"));
+
+        verify(reservationRepository, org.mockito.Mockito.times(2)).saveAndFlush(saved.capture());
+        assertThat(saved.getAllValues()).extracting(Reservation::getContactEmail).containsOnly("pax@test.local");
+        verify(bookingEvents).booked(any(), org.mockito.ArgumentMatchers.argThat(list -> list.size() == 2
+                && list.stream().allMatch(booked -> "pax@test.local".equals(booked.reservation().getContactEmail()))));
+    }
+
+    @Test
+    void aContactEmailGivenByStaffIsKept() {
+        signInAs("agent@skyline.test", "ROLE_STAFF");
         when(reservationRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
         when(reservationMapper.toResponse(any())).thenReturn(new com.basarsy.skyline.reservation.dto.ReservationResponse());
         var saved = org.mockito.ArgumentCaptor.forClass(Reservation.class);
@@ -219,6 +253,19 @@ class ReservationServiceImplTest {
 
         verify(reservationRepository).saveAndFlush(saved.capture());
         assertThat(saved.getValue().getContactEmail()).isEqualTo("family@example.com");
+    }
+
+    @Test
+    void aStaffBookingWithoutAContactEmailGoesToTheStaffAccountsEmail() {
+        signInAs("agent@skyline.test", "ROLE_ADMIN");
+        when(reservationRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(reservationMapper.toResponse(any())).thenReturn(new com.basarsy.skyline.reservation.dto.ReservationResponse());
+        var saved = org.mockito.ArgumentCaptor.forClass(Reservation.class);
+
+        service.bookFlight(request());
+
+        verify(reservationRepository).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getContactEmail()).isEqualTo("agent@skyline.test");
     }
 
     @Test
@@ -452,6 +499,12 @@ class ReservationServiceImplTest {
                 reservation.getPassenger().getUserId(), "Ada", "Lovelace", "P12345789", LocalDate.of(1990, 1, 1), "TR"));
         response.setContactEmail("pax@test.local");
         return response;
+    }
+
+    private static void signInAs(String email, String role) {
+        var principal = new SkylineUserDetails(UUID.randomUUID(), email, null, List.of(new SimpleGrantedAuthority(role)));
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
     }
 
     private static ReservationRequest request() {
