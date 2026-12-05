@@ -113,6 +113,34 @@ class NotificationIntegrationTest {
     }
 
     @Test
+    void theLargestGroupBookingIsConfirmedWithEveryReferenceInTheBody() {
+        // 9 passengers on 4 flights, the most a booking may have: one reference each, 36 in all. Listed in the
+        // title they overflowed its column, and the whole booking was dead-lettered.
+        List<BookingEvent.Item> items = new java.util.ArrayList<>();
+        for (int i = 0; i < 36; i++) {
+            items.add(new BookingEvent.Item(UUID.randomUUID(), "PNR%03d".formatted(i), "Passenger " + i + " Lovelace",
+                    flightId, "SK100", "IST", "LHR", "Europe/Istanbul", DEPARTURE));
+        }
+
+        bookingEvents.handle(new BookingEvent(BookingEvent.BOOKED, UUID.randomUUID(), userId, "group@example.com",
+                items, DEPARTURE.minusDays(5)));
+
+        String title = jdbc.queryForObject("SELECT title FROM notifications", String.class);
+        assertThat(title).startsWith("Booking confirmed: PNR000").endsWith("+35 more").hasSizeLessThanOrEqualTo(255);
+        assertThat(jdbc.queryForObject("SELECT subject FROM email_outbox", String.class)).isEqualTo(title);
+        assertThat(jdbc.queryForObject("SELECT body FROM email_outbox", String.class)).contains("PNR035");
+        assertThat(recipients.activeOnFlight(flightId)).hasSize(36);
+    }
+
+    @Test
+    void aBookingWithAFewReferencesNamesThemAllInTheTitle() {
+        bookingEvents.handle(booked(UUID.randomUUID(), "family@example.com", item("Ada"), item("Alan")));
+
+        assertThat(jdbc.queryForObject("SELECT title FROM notifications", String.class))
+                .isEqualTo("Booking confirmed: PADA23, PALA23");
+    }
+
+    @Test
     void aCancellationThatArrivesFirstKeepsTheReservationInactive() {
         BookingEvent.Item ada = item("Ada");
         UUID bookingId = UUID.randomUUID();
