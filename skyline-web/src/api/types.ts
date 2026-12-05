@@ -44,6 +44,8 @@ export interface AuthResponse {
   tokenType: 'Bearer'
   /** Seconds. */
   expiresIn: number
+  /** Login only: this browser's device token for the account, to send with its next login (it replaces the last). */
+  deviceToken?: string
 }
 
 export interface AirportResponse {
@@ -329,6 +331,8 @@ export interface RegisterRequest {
 export interface LoginRequest {
   email: string
   password: string
+  /** The device token the last login to this account returned to this browser: skips the login delay. */
+  deviceToken?: string
 }
 export interface PassengerRequest {
   firstName: string

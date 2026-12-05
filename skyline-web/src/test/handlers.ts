@@ -54,6 +54,8 @@ interface Db {
   /** access token → user id */
   tokens: Map<string, string>
   refreshTokens: Map<string, string>
+  /** device token → user id (no login delay in the mocks: they are only issued and rotated) */
+  deviceTokens: Map<string, string>
   airports: AirportResponse[]
   routes: RouteResponse[]
   aircraft: AircraftResponse[]
@@ -126,6 +128,7 @@ function freshDb(): Db {
     ],
     tokens: new Map(),
     refreshTokens: new Map(),
+    deviceTokens: new Map(),
     airports: structuredClone(seedAirports),
     routes: structuredClone(seedRoutes),
     aircraft: structuredClone(seedAircraft),
@@ -517,10 +520,14 @@ export const handlers = [
     return ok(publicUser(user), 'Registration successful', 201)
   }),
   http.post(`${API}/auth/login`, async ({ request }) => {
-    const body = (await request.json()) as { email?: string; password?: string }
+    const body = (await request.json()) as { email?: string; password?: string; deviceToken?: string }
     const user = db.users.find((u) => u.email === (body.email ?? '').trim().toLowerCase())
     if (!user || user.password !== body.password) return fail(401, 'Invalid email or password')
-    return ok(issueTokens(user))
+    // As the real API does: a known device's token is replaced by a new one on every login.
+    if (body.deviceToken && db.deviceTokens.get(body.deviceToken) === user.id) db.deviceTokens.delete(body.deviceToken)
+    const deviceToken = `device-${uuid()}`
+    db.deviceTokens.set(deviceToken, user.id)
+    return ok({ ...issueTokens(user), deviceToken })
   }),
   http.post(`${API}/auth/refresh`, async ({ request }) => {
     const body = (await request.json()) as { refreshToken?: string }
@@ -1443,9 +1450,13 @@ export function issueSessionFor(email: string) {
 
 // ------------------------------------------------------------------ persistence (browser mode)
 
-interface SerializedDb extends Omit<Db, 'tokens' | 'refreshTokens' | 'passes' | 'manifests' | 'holds'> {
+interface SerializedDb extends Omit<
+  Db,
+  'tokens' | 'refreshTokens' | 'deviceTokens' | 'passes' | 'manifests' | 'holds'
+> {
   tokens: [string, string][]
   refreshTokens: [string, string][]
+  deviceTokens?: [string, string][]
   passes: [string, BoardingPassResponse][]
   manifests: [string, FlightCrewResponse[]][]
   holds?: [string, [string, string][]][]
@@ -1458,6 +1469,7 @@ export function exportDb(): string {
     ...db,
     tokens: [...db.tokens],
     refreshTokens: [...db.refreshTokens],
+    deviceTokens: [...db.deviceTokens],
     passes: [...db.passes],
     manifests: [...db.manifests],
     holds: [...db.holds].map(([flightId, seats]) => [flightId, [...seats]]),
@@ -1473,6 +1485,7 @@ export function importDb(json: string) {
     ...snapshot,
     tokens: new Map(snapshot.tokens),
     refreshTokens: new Map(snapshot.refreshTokens),
+    deviceTokens: new Map(snapshot.deviceTokens ?? []),
     passes: new Map(snapshot.passes),
     manifests: new Map(snapshot.manifests),
     holds: new Map((snapshot.holds ?? []).map(([flightId, seats]) => [flightId, new Map(seats)])),
