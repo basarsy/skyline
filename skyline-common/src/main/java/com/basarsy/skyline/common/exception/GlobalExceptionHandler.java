@@ -76,10 +76,25 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
     public ResponseEntity<ApiResponse<Void>> handleDataIntegrity(org.springframework.dao.DataIntegrityViolationException ex) {
         // Unique/FK constraint violations (e.g. duplicate route, seat already taken) are client conflicts,
-        // not server errors. Don't echo the SQL detail back to the caller.
-        log.warn("Data integrity violation: {}", ex.getMostSpecificCause().getMessage());
+        // not server errors. Don't echo the SQL detail back to the caller, nor write it to the log: it holds the
+        // offending key values (emails, passport numbers). The constraint name says which rule was broken.
+        log.warn("Data integrity violation of constraint {}", constraintName(ex));
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(ApiResponse.error("Request conflicts with existing data"));
+    }
+
+    private static final java.util.regex.Pattern CONSTRAINT = java.util.regex.Pattern.compile("constraint \"([^\"]+)\"");
+
+    /** The violated constraint's name, from Hibernate or else from the driver's message; never its detail line. */
+    private static String constraintName(org.springframework.dao.DataIntegrityViolationException ex) {
+        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+            if (cause instanceof org.hibernate.exception.ConstraintViolationException violation
+                    && violation.getConstraintName() != null) {
+                return violation.getConstraintName();
+            }
+        }
+        var matcher = CONSTRAINT.matcher(String.valueOf(ex.getMostSpecificCause().getMessage()));
+        return matcher.find() ? matcher.group(1) : "unknown";
     }
 
     // Feign raises this when another service can't be reached (connection refused, timeout): that is a
