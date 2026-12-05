@@ -17,6 +17,7 @@ import com.basarsy.skyline.reservation.dto.AncillaryPurchaseRequest;
 import com.basarsy.skyline.reservation.entity.ReservationAncillary;
 import com.basarsy.skyline.reservation.entity.SalesChannel;
 import com.basarsy.skyline.reservation.event.BookingEvents;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -295,7 +296,7 @@ public class ReservationServiceImpl implements ReservationService {
     @Override
     @Transactional(readOnly = true)
     public ReservationResponse getReservationByPnr(String pnr, String lastName) {
-        Reservation reservation = reservationRepository.findByPnr(pnr.trim().toUpperCase())
+        Reservation reservation = reservationRepository.findByPnr(pnr.trim().toUpperCase(Locale.ROOT))
                 .orElseThrow(ReservationServiceImpl::pnrNotFound);
 
         // Staff, internal services and the booking owner see the full reservation.

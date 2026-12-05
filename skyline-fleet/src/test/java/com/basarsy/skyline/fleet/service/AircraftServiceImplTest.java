@@ -22,6 +22,7 @@ import com.basarsy.skyline.fleet.repository.AircraftRepository;
 import com.basarsy.skyline.fleet.repository.AircraftTypeRepository;
 import java.util.List;
 import java.util.Optional;
+import java.util.Locale;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -52,6 +53,24 @@ class AircraftServiceImplTest {
         assertThat(created.manufacturedYear()).isEqualTo(2020);
         assertThat(created.aircraftType().model()).isEqualTo("A320neo");
         assertThat(created.aircraftType().totalSeats()).isEqualTo(180);
+    }
+
+    @Test
+    void theTailNumberIsUpperCasedTheSameOnATurkishLocaleJvm() {
+        Locale original = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("tr"));
+        try {
+            when(types.findById(a320.getId())).thenReturn(Optional.of(a320));
+            when(aircraft.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+            service.create(new AircraftRequest("tc-ist", a320.getId(), 2020));
+
+            ArgumentCaptor<Aircraft> saved = ArgumentCaptor.forClass(Aircraft.class);
+            verify(aircraft).save(saved.capture());
+            assertThat(saved.getValue().getTailNumber()).isEqualTo("TC-IST");
+        } finally {
+            Locale.setDefault(original);
+        }
     }
 
     @Test
