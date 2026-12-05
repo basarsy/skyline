@@ -54,6 +54,8 @@ interface Db {
   /** access token → user id */
   tokens: Map<string, string>
   refreshTokens: Map<string, string>
+  /** device token → user id (no login delay in the mocks: they are only issued and rotated) */
+  deviceTokens: Map<string, string>
   airports: AirportResponse[]
   routes: RouteResponse[]
   aircraft: AircraftResponse[]
@@ -126,6 +128,7 @@ function freshDb(): Db {
     ],
     tokens: new Map(),
     refreshTokens: new Map(),
+    deviceTokens: new Map(),
     airports: structuredClone(seedAirports),
     routes: structuredClone(seedRoutes),
     aircraft: structuredClone(seedAircraft),
@@ -517,10 +520,14 @@ export const handlers = [
     return ok(publicUser(user), 'Registration successful', 201)
   }),
   http.post(`${API}/auth/login`, async ({ request }) => {
-    const body = (await request.json()) as { email?: string; password?: string }
+    const body = (await request.json()) as { email?: string; password?: string; deviceToken?: string }
     const user = db.users.find((u) => u.email === (body.email ?? '').trim().toLowerCase())
     if (!user || user.password !== body.password) return fail(401, 'Invalid email or password')
-    return ok(issueTokens(user))
+    // As the real API does: a known device's token is replaced by a new one on every login.
+    if (body.deviceToken && db.deviceTokens.get(body.deviceToken) === user.id) db.deviceTokens.delete(body.deviceToken)
+    const deviceToken = `device-${uuid()}`
+    db.deviceTokens.set(deviceToken, user.id)
+    return ok({ ...issueTokens(user), deviceToken })
   }),
   http.post(`${API}/auth/refresh`, async ({ request }) => {
     const body = (await request.json()) as { refreshToken?: string }
@@ -811,10 +818,21 @@ export const handlers = [
         409,
         `${booked} passenger(s) are booked on this flight: it can move only to another ${currentType.manufacturer} ${currentType.model}, so their seats and cabins stay the same`,
       )
-    const busy = aircraftConflict(plane, flight.id, String(body.departureTime), String(body.arrivalTime))
-    if (busy) return busy
     // New times are the plan now: like the server, a reschedule lifts the delay.
     const rescheduled = body.departureTime !== flight.departureTime || body.arrivalTime !== flight.arrivalTime
+    // Like the server: checked only when the flight takes a new slot, so another flight's delay into this one's
+    // slot doesn't block a price or number edit. A kept delay is checked at its expected times.
+    if (rescheduled || plane.id !== flight.aircraft?.id) {
+      const busy = rescheduled
+        ? aircraftConflict(plane, flight.id, String(body.departureTime), String(body.arrivalTime))
+        : aircraftConflict(
+            plane,
+            flight.id,
+            flight.estimatedDepartureTime ?? flight.departureTime,
+            flight.estimatedArrivalTime ?? flight.arrivalTime,
+          )
+      if (busy) return busy
+    }
     const previousNumber = flight.flightNumber
     const changed =
       rescheduled ||
@@ -1091,7 +1109,8 @@ export const handlers = [
             refundable: leg.fareType === 'FLEX' || product.alwaysRefundable,
           })
         }
-        reservation.contactEmail = body.contactEmail?.trim() || user!.email
+        // Like the server: a passenger's booking always goes to their account's email.
+        reservation.contactEmail = user!.email
         db.reservations.push(reservation)
         booked.push(withFlight(reservation))
       })
@@ -1313,6 +1332,17 @@ export const handlers = [
     }
     if (reservation.status === 'CANCELLED') return fail(400, 'Reservation is already cancelled')
     const flight = findFlight(reservation.flight?.id ?? '')
+    if (flight?.status === 'CANCELLED') {
+      // A booking left on a flight the airline cancelled ends as that cancellation ends the others: every add-on
+      // refunded whatever the fare, and no seat given back (the cancelled flight already freed them all).
+      reservation.status = 'CANCELLED'
+      reservation.seatNumber = null
+      for (const line of reservation.ancillaries ?? []) {
+        if (line.status === 'ACTIVE') line.status = 'REFUNDED'
+      }
+      recalcTotal(reservation)
+      return ok(null, 'Reservation cancelled successfully')
+    }
     if (flight && flight.status !== 'SCHEDULED' && flight.status !== 'DELAYED')
       return fail(400, 'Cannot cancel a reservation for this flight')
     reservation.status = 'CANCELLED'
@@ -1431,9 +1461,13 @@ export function issueSessionFor(email: string) {
 
 // ------------------------------------------------------------------ persistence (browser mode)
 
-interface SerializedDb extends Omit<Db, 'tokens' | 'refreshTokens' | 'passes' | 'manifests' | 'holds'> {
+interface SerializedDb extends Omit<
+  Db,
+  'tokens' | 'refreshTokens' | 'deviceTokens' | 'passes' | 'manifests' | 'holds'
+> {
   tokens: [string, string][]
   refreshTokens: [string, string][]
+  deviceTokens?: [string, string][]
   passes: [string, BoardingPassResponse][]
   manifests: [string, FlightCrewResponse[]][]
   holds?: [string, [string, string][]][]
@@ -1446,6 +1480,7 @@ export function exportDb(): string {
     ...db,
     tokens: [...db.tokens],
     refreshTokens: [...db.refreshTokens],
+    deviceTokens: [...db.deviceTokens],
     passes: [...db.passes],
     manifests: [...db.manifests],
     holds: [...db.holds].map(([flightId, seats]) => [flightId, [...seats]]),
@@ -1461,6 +1496,7 @@ export function importDb(json: string) {
     ...snapshot,
     tokens: new Map(snapshot.tokens),
     refreshTokens: new Map(snapshot.refreshTokens),
+    deviceTokens: new Map(snapshot.deviceTokens ?? []),
     passes: new Map(snapshot.passes),
     manifests: new Map(snapshot.manifests),
     holds: new Map((snapshot.holds ?? []).map(([flightId, seats]) => [flightId, new Map(seats)])),

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -14,6 +15,8 @@ import static org.mockito.Mockito.when;
 import com.basarsy.skyline.common.exception.SkylineException;
 import com.basarsy.skyline.common.security.JwtProperties;
 import com.basarsy.skyline.common.security.JwtService;
+import com.basarsy.skyline.common.security.TestJwtKeys;
+import com.basarsy.skyline.user.config.JwtSigningProperties;
 import com.basarsy.skyline.user.config.RefreshTokenProperties;
 import com.basarsy.skyline.user.dto.AuthResponse;
 import com.basarsy.skyline.user.dto.LoginRequest;
@@ -21,16 +24,15 @@ import com.basarsy.skyline.user.dto.RefreshTokenRequest;
 import com.basarsy.skyline.user.entity.RefreshToken;
 import com.basarsy.skyline.user.entity.User;
 import com.basarsy.skyline.user.entity.UserRole;
+import com.basarsy.skyline.user.repository.DeviceTokenRepository;
 import com.basarsy.skyline.user.repository.RefreshTokenRepository;
 import com.basarsy.skyline.user.repository.UserRepository;
+import com.basarsy.skyline.user.security.JwtSigner;
 import com.basarsy.skyline.user.security.SkylineUserDetails;
 import com.basarsy.skyline.user.security.SkylineUserDetailsService;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -53,8 +55,9 @@ class AuthServiceImplTest {
     private static final UUID USER_ID = UUID.randomUUID();
 
     private final MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
-    private final JwtService jwtService =
-            new JwtService(new JwtProperties("test-secret-key-at-least-32-characters-long", 60_000, 600_000));
+    private final JwtService jwtService = new JwtService(new JwtProperties(TestJwtKeys.PUBLIC_KEY_PEM));
+    private final JwtSigner jwtSigner = new JwtSigner(new JwtProperties(TestJwtKeys.PUBLIC_KEY_PEM),
+            new JwtSigningProperties(TestJwtKeys.PRIVATE_KEY_PEM, 60_000, 600_000));
     private final AuthenticationManager authenticationManager = mock(AuthenticationManager.class);
     private final SkylineUserDetailsService userDetailsService = mock(SkylineUserDetailsService.class);
     private final UserRepository userRepository = mock(UserRepository.class);
@@ -62,8 +65,9 @@ class AuthServiceImplTest {
     private final Map<UUID, RefreshToken> tokens = new HashMap<>();
     private final RefreshTokenRepository refreshTokenRepository = mock(RefreshTokenRepository.class);
     private final AuthServiceImpl authService = new AuthServiceImpl(
-            userRepository, mock(PasswordEncoder.class), authenticationManager, jwtService,
-            userDetailsService, refreshTokenRepository, new RefreshTokenProperties(Duration.ofSeconds(30)), clock);
+            userRepository, mock(PasswordEncoder.class), authenticationManager, jwtService, jwtSigner,
+            userDetailsService, refreshTokenRepository, mock(DeviceTokenRepository.class),
+            new RefreshTokenProperties(Duration.ofSeconds(30)), clock);
 
     @BeforeEach
     void inMemoryRefreshTokens() {
@@ -95,7 +99,7 @@ class AuthServiceImplTest {
     void loginOfDisabledAccountIsRejectedLikeBadCredentials() {
         when(authenticationManager.authenticate(any())).thenThrow(new DisabledException("disabled"));
 
-        assertThatThrownBy(() -> authService.login(new LoginRequest(EMAIL, "Passw0rd!!")))
+        assertThatThrownBy(() -> authService.login(new LoginRequest(EMAIL, "Passw0rd!!", null)))
                 .isInstanceOfSatisfying(SkylineException.class, ex -> {
                     assertThat(ex.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
                     assertThat(ex.getMessage()).isEqualTo("Invalid email or password");
@@ -105,25 +109,25 @@ class AuthServiceImplTest {
     @Test
     void everyAttemptIsClaimedBeforeItsPasswordIsChecked() {
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user(true)));
-        when(userRepository.claimLoginAttempt(any(), anyInt(), any(), any())).thenReturn(1);
+        when(userRepository.claimLoginAttempt(any(), anyInt(), anyLong(), any())).thenReturn(1);
         when(authenticationManager.authenticate(any())).thenThrow(new BadCredentialsException("bad"));
 
-        assertThatThrownBy(() -> authService.login(new LoginRequest(EMAIL, "wrong-password")))
+        assertThatThrownBy(() -> authService.login(new LoginRequest(EMAIL, "wrong-password", null)))
                 .hasMessage("Invalid email or password");
 
         var order = inOrder(userRepository, authenticationManager);
-        order.verify(userRepository).claimLoginAttempt(USER_ID, AuthServiceImpl.MAX_LOGIN_ATTEMPTS,
-                LocalDateTime.now(clock), LocalDateTime.now(clock).plus(AuthServiceImpl.LOCKOUT));
+        order.verify(userRepository).claimLoginAttempt(USER_ID, AuthServiceImpl.FREE_LOGIN_FAILURES,
+                AuthServiceImpl.MAX_LOGIN_DELAY.toSeconds(), LocalDateTime.now(clock));
         order.verify(authenticationManager).authenticate(any());
         verify(userRepository, never()).clearFailedLogins(any(), any());
     }
 
     @Test
-    void aLockedAccountGetsTheSameAnswerWithoutItsPasswordBeingChecked() {
+    void anAttemptWhileTheAccountIsHeldOffGetsTheSameAnswerWithoutItsPasswordBeingChecked() {
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user(true)));
-        when(userRepository.claimLoginAttempt(any(), anyInt(), any(), any())).thenReturn(0); // locked
+        when(userRepository.claimLoginAttempt(any(), anyInt(), anyLong(), any())).thenReturn(0); // held off
 
-        assertThatThrownBy(() -> authService.login(new LoginRequest(EMAIL, "Passw0rd!!")))
+        assertThatThrownBy(() -> authService.login(new LoginRequest(EMAIL, "Passw0rd!!", null)))
                 .isInstanceOfSatisfying(SkylineException.class, ex -> {
                     assertThat(ex.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
                     assertThat(ex.getMessage()).isEqualTo("Invalid email or password");
@@ -134,9 +138,9 @@ class AuthServiceImplTest {
     @Test
     void aSuccessfulLoginGivesBackItsAttempt() {
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user(true)));
-        when(userRepository.claimLoginAttempt(any(), anyInt(), any(), any())).thenReturn(1);
+        when(userRepository.claimLoginAttempt(any(), anyInt(), anyLong(), any())).thenReturn(1);
 
-        authService.login(new LoginRequest(EMAIL, "Passw0rd!!"));
+        authService.login(new LoginRequest(EMAIL, "Passw0rd!!", null));
 
         verify(userRepository).clearFailedLogins(USER_ID, LocalDateTime.now(clock));
     }
@@ -146,9 +150,9 @@ class AuthServiceImplTest {
         when(userRepository.findByEmail("nobody@test.local")).thenReturn(Optional.empty());
         when(authenticationManager.authenticate(any())).thenThrow(new BadCredentialsException("bad"));
 
-        assertThatThrownBy(() -> authService.login(new LoginRequest("nobody@test.local", "whatever-it-is")))
+        assertThatThrownBy(() -> authService.login(new LoginRequest("nobody@test.local", "whatever-it-is", null)))
                 .hasMessage("Invalid email or password");
-        verify(userRepository, never()).claimLoginAttempt(any(), anyInt(), any(), any());
+        verify(userRepository, never()).claimLoginAttempt(any(), anyInt(), anyLong(), any());
     }
 
     @Test
@@ -227,8 +231,8 @@ class AuthServiceImplTest {
     void untrackedOrForeignRefreshTokensAreRejected() {
         SkylineUserDetails user = userDetails(true);
 
-        assertUnauthorized(() -> refresh(jwtService.generateRefreshToken(user, UUID.randomUUID())));
-        assertUnauthorized(() -> refresh(jwtService.generateAccessToken(user)));
+        assertUnauthorized(() -> refresh(jwtSigner.generateRefreshToken(user, UUID.randomUUID())));
+        assertUnauthorized(() -> refresh(jwtSigner.generateAccessToken(user)));
         assertUnauthorized(() -> refresh("not-a-jwt"));
     }
 
@@ -252,15 +256,15 @@ class AuthServiceImplTest {
                 new RefreshTokenRequest(null),
                 new RefreshTokenRequest(" "),
                 new RefreshTokenRequest("not-a-jwt"),
-                new RefreshTokenRequest(jwtService.generateAccessToken(user)),
-                new RefreshTokenRequest(jwtService.generateRefreshToken(user, UUID.randomUUID()))}) {
+                new RefreshTokenRequest(jwtSigner.generateAccessToken(user)),
+                new RefreshTokenRequest(jwtSigner.generateRefreshToken(user, UUID.randomUUID()))}) {
             assertThatCode(() -> authService.logout(request)).doesNotThrowAnyException();
         }
     }
 
     private AuthResponse login() {
         when(authenticationManager.authenticate(any())).thenReturn(null);
-        return authService.login(new LoginRequest(EMAIL, "Passw0rd!!"));
+        return authService.login(new LoginRequest(EMAIL, "Passw0rd!!", null));
     }
 
     private AuthResponse refresh(String refreshToken) {
@@ -288,33 +292,5 @@ class AuthServiceImplTest {
         user.setRole(UserRole.PASSENGER);
         user.setEnabled(enabled);
         return user;
-    }
-
-    private static final class MutableClock extends Clock {
-
-        private Instant now;
-
-        MutableClock(Instant now) {
-            this.now = now;
-        }
-
-        void advance(Duration duration) {
-            now = now.plus(duration);
-        }
-
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        @Override
-        public Clock withZone(ZoneId zone) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public Instant instant() {
-            return now;
-        }
     }
 }

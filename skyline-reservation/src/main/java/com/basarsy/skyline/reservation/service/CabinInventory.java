@@ -7,6 +7,7 @@ import com.basarsy.skyline.reservation.client.dto.SeatLayout.Seat;
 import com.basarsy.skyline.reservation.entity.CabinClass;
 import com.basarsy.skyline.reservation.repository.BlockedSeatRepository;
 import com.basarsy.skyline.reservation.repository.ReservationRepository;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -62,6 +63,6 @@ public class CabinInventory {
 
     private static String label(CabinClass cabin) {
         String name = cabin.name();
-        return name.charAt(0) + name.substring(1).toLowerCase();
+        return name.charAt(0) + name.substring(1).toLowerCase(Locale.ROOT);
     }
 }

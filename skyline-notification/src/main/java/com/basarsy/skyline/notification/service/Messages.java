@@ -22,6 +22,9 @@ final class Messages {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH);
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH);
 
+    /** Booking references a confirmation's title names before it counts the rest instead. */
+    private static final int TITLE_REFERENCES = 3;
+
     private Messages() {}
 
     /**
@@ -107,7 +110,11 @@ final class Messages {
      */
     static Message booked(BookingEvent event, String path, Map<UUID, FlightState> flights) {
         List<BookingEvent.Item> items = event.reservations();
-        String pnrs = items.stream().map(BookingEvent.Item::pnr).distinct().collect(Collectors.joining(", "));
+        List<String> references = items.stream().map(BookingEvent.Item::pnr).distinct().toList();
+        // A group has a reference per passenger per flight (up to 36): past a few, the title (and email subject)
+        // names the first and counts the rest, so it fits its column. The body lists every one.
+        String pnrs = references.size() <= TITLE_REFERENCES ? String.join(", ", references)
+                : references.get(0) + " +" + (references.size() - 1) + " more";
         String lines = items.stream()
                 .map(item -> "- " + nullToDash(item.flightNumber()) + route(item.origin(), item.destination())
                         + ", " + day(item.departureTime(), item.originTimezone()) + " "

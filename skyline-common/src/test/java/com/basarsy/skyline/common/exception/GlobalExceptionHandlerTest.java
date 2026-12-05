@@ -48,6 +48,28 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void aDataIntegrityViolationLogsTheConstraintNameButNeverTheKeyValues() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(GlobalExceptionHandler.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var postgres = new RuntimeException("ERROR: duplicate key value violates unique constraint \"users_email_key\"\n"
+                    + "  Detail: Key (email)=(ada@skyline.test) already exists.");
+
+            var response = handler.handleDataIntegrity(
+                    new org.springframework.dao.DataIntegrityViolationException("could not execute statement", postgres));
+
+            assertThat(response.getStatusCode().value()).isEqualTo(409);
+            assertThat(appender.list).hasSize(1);
+            String logged = appender.list.get(0).getFormattedMessage();
+            assertThat(logged).contains("users_email_key").doesNotContain("ada@skyline.test").doesNotContain("Detail");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
     void anUnreachableDownstreamServiceIsA503NotA500() {
         feign.Request request = feign.Request.create(feign.Request.HttpMethod.GET, "http://fleet/api/v1/aircraft/1",
                 java.util.Map.of(), null, java.nio.charset.StandardCharsets.UTF_8, null);

@@ -17,6 +17,7 @@ import com.basarsy.skyline.common.exception.SkylineException;
 import com.basarsy.skyline.common.security.SkylineUserDetails;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.Locale;
 import java.util.EnumSet;
 import java.util.Optional;
 import java.util.Set;
@@ -183,7 +184,7 @@ public class CheckInServiceImpl implements CheckInService {
         bp.setSeatNumber(reservation.seatNumber());
         bp.setGate(flight.getGate() != null ? flight.getGate() : gateFor(flight.getId()));
         bp.setBoardingTime(boardingTimeOf(flight));
-        bp.setBarcodeData("SKY-" + reservation.pnr() + "-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
+        bp.setBarcodeData("SKY-" + reservation.pnr() + "-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT));
         bp.setIssuedAt(LocalDateTime.now(clock));
         return bp;
     }

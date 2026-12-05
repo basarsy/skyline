@@ -12,8 +12,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.basarsy.skyline.common.security.JwtService;
 import com.basarsy.skyline.common.security.SkylineUserDetails;
+import com.basarsy.skyline.common.security.TestJwtTokens;
 import com.basarsy.skyline.notification.event.BookingEvent;
 import com.basarsy.skyline.notification.event.FlightChange;
 import com.basarsy.skyline.notification.repository.RecipientRepository;
@@ -74,7 +74,6 @@ class NotificationIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate transactions;
     @Autowired MockMvc mvc;
-    @Autowired JwtService jwtService;
 
     UUID userId;
     UUID flightId;
@@ -110,6 +109,34 @@ class NotificationIntegrationTest {
                 .contains("Ada Lovelace", "Alan Lovelace", "SK100 IST → LHR, Sat 1 Jun 12:00")
                 .contains("http://skyline.test/trips/");
         assertThat(recipients.activeOnFlight(flightId)).hasSize(2);
+    }
+
+    @Test
+    void theLargestGroupBookingIsConfirmedWithEveryReferenceInTheBody() {
+        // 9 passengers on 4 flights, the most a booking may have: one reference each, 36 in all. Listed in the
+        // title they overflowed its column, and the whole booking was dead-lettered.
+        List<BookingEvent.Item> items = new java.util.ArrayList<>();
+        for (int i = 0; i < 36; i++) {
+            items.add(new BookingEvent.Item(UUID.randomUUID(), "PNR%03d".formatted(i), "Passenger " + i + " Lovelace",
+                    flightId, "SK100", "IST", "LHR", "Europe/Istanbul", DEPARTURE));
+        }
+
+        bookingEvents.handle(new BookingEvent(BookingEvent.BOOKED, UUID.randomUUID(), userId, "group@example.com",
+                items, DEPARTURE.minusDays(5)));
+
+        String title = jdbc.queryForObject("SELECT title FROM notifications", String.class);
+        assertThat(title).startsWith("Booking confirmed: PNR000").endsWith("+35 more").hasSizeLessThanOrEqualTo(255);
+        assertThat(jdbc.queryForObject("SELECT subject FROM email_outbox", String.class)).isEqualTo(title);
+        assertThat(jdbc.queryForObject("SELECT body FROM email_outbox", String.class)).contains("PNR035");
+        assertThat(recipients.activeOnFlight(flightId)).hasSize(36);
+    }
+
+    @Test
+    void aBookingWithAFewReferencesNamesThemAllInTheTitle() {
+        bookingEvents.handle(booked(UUID.randomUUID(), "family@example.com", item("Ada"), item("Alan")));
+
+        assertThat(jdbc.queryForObject("SELECT title FROM notifications", String.class))
+                .isEqualTo("Booking confirmed: PADA23, PALA23");
     }
 
     @Test
@@ -462,6 +489,36 @@ class NotificationIntegrationTest {
         return new CheckInReminders(recipients, inbox, clock, transactions).send();
     }
 
+    @Test
+    void aBookingIsNeverSplitAcrossReminderBatchesOnABigFlight() {
+        // 67 bookings of 3 on one flight: 201 reservations due at once, one more than a batch.
+        for (int b = 0; b < 67; b++) {
+            bookingEvents.handle(booked(UUID.randomUUID(), "booking" + b + "@example.com",
+                    passenger(b, "Ada"), passenger(b, "Alan"), passenger(b, "Grace")));
+        }
+        clearMessages();
+
+        int reminded = 0;
+        for (int run = 0; run < 3; run++) {
+            reminded += remind(DEPARTURE.minusHours(47));
+        }
+
+        assertThat(reminded).isEqualTo(201);
+        List<Map<String, Object>> emails = jdbc.queryForList("SELECT recipient, body FROM email_outbox");
+        assertThat(emails).hasSize(67).allSatisfy(email -> {
+            String booking = ((String) email.get("recipient")).replace("@example.com", "").replace("booking", "");
+            assertThat((String) email.get("body"))
+                    .contains("Ada " + booking + " Lovelace", "Alan " + booking + " Lovelace",
+                            "Grace " + booking + " Lovelace");
+        });
+    }
+
+    BookingEvent.Item passenger(int booking, String firstName) {
+        return new BookingEvent.Item(UUID.randomUUID(), "B%03d%s".formatted(booking, firstName.charAt(0)),
+                firstName + " " + booking + " Lovelace", flightId, "SK100", "IST", "LHR", "Europe/Istanbul",
+                DEPARTURE);
+    }
+
     void clearMessages() {
         jdbc.update("DELETE FROM notifications");
         jdbc.update("DELETE FROM email_outbox");
@@ -502,6 +559,6 @@ class NotificationIntegrationTest {
     String bearer(UUID user) {
         var details = new SkylineUserDetails(user, "user@skyline.test", null,
                 List.of(new SimpleGrantedAuthority("ROLE_PASSENGER")));
-        return "Bearer " + jwtService.generateAccessToken(details);
+        return "Bearer " + TestJwtTokens.accessToken(details);
     }
 }

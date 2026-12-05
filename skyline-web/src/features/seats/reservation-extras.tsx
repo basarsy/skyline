@@ -32,7 +32,7 @@ function useRefreshReservation(reservation: ReservationResponse) {
 export function ReservationSeatPicker({ reservation }: { reservation: ReservationResponse }) {
   const refresh = useRefreshReservation(reservation)
   const [held, setHeld] = React.useState<{ seat: string; price: number } | null>(null)
-  const flight = reservation.flight!
+  const flight = reservation.flight
 
   const confirm = useMutation({
     mutationFn: (seat: string) => seatsApi.confirmSeat(reservation.id, seat),
@@ -50,6 +50,9 @@ export function ReservationSeatPicker({ reservation }: { reservation: Reservatio
         You’re checked in: your seat {reservation.seatNumber} is on your boarding pass and can’t be changed.
       </p>
     )
+  }
+  if (!flight) {
+    return <p className="text-muted-foreground">Flight details are unavailable right now. Please retry in a moment.</p>
   }
 
   const seat = held?.seat ?? reservation.seatNumber

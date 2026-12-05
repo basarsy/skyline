@@ -8,7 +8,8 @@ import java.util.UUID;
 
 /**
  * @param fareType     optional; STANDARD when omitted
- * @param contactEmail optional; the account's email when omitted
+ * @param contactEmail optional, and only honoured for staff booking for a customer; a passenger's booking always
+ *                     goes to their account's email
  */
 public record ReservationRequest(
         @NotNull(message = "Flight ID is required")

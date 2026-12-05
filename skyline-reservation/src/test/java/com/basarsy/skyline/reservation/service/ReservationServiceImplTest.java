@@ -21,6 +21,7 @@ import com.basarsy.skyline.reservation.entity.CabinClass;
 import com.basarsy.skyline.reservation.entity.Passenger;
 import com.basarsy.skyline.reservation.entity.Reservation;
 import com.basarsy.skyline.reservation.entity.ReservationStatus;
+import com.basarsy.skyline.reservation.listener.FlightCancellationListener;
 import com.basarsy.skyline.reservation.mapper.PassengerMapper;
 import com.basarsy.skyline.reservation.mapper.ReservationMapper;
 import com.basarsy.skyline.reservation.repository.PassengerRepository;
@@ -62,11 +63,12 @@ class ReservationServiceImplTest {
 
     private final com.basarsy.skyline.reservation.event.BookingEvents bookingEvents =
             mock(com.basarsy.skyline.reservation.event.BookingEvents.class);
-    private final ReservationServiceImpl service = new ReservationServiceImpl(
+    private final FlightCancellationListener flightCancellations = mock(FlightCancellationListener.class);
+    private final ReservationServiceImpl service =new ReservationServiceImpl(
             reservationRepository, passengerRepository, scheduleClient, reservationMapper, passengerMapper, new PricingProperties("EUR"), mock(CabinInventory.class),
             mock(SeatLayoutProvider.class), mock(SeatPricing.class), mock(SeatSelectionService.class),
             mock(com.basarsy.skyline.reservation.repository.ReservationAncillaryRepository.class),
-            mock(AncillaryService.class), bookingEvents, CLOCK);
+            mock(AncillaryService.class), bookingEvents, flightCancellations, mock(SeatReleaseRetrier.class), CLOCK);
 
     @BeforeEach
     void setUp() {
@@ -208,7 +210,41 @@ class ReservationServiceImplTest {
     }
 
     @Test
-    void aGivenContactEmailIsKept() {
+    void aContactEmailGivenByAPassengerIsIgnoredForTheirAccountsEmail() {
+        when(reservationRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(reservationMapper.toResponse(any())).thenReturn(new com.basarsy.skyline.reservation.dto.ReservationResponse());
+        var saved = org.mockito.ArgumentCaptor.forClass(Reservation.class);
+        var base = request();
+
+        service.bookFlight(new ReservationRequest(base.flightId(), base.passenger(), base.cabinClass(), null,
+                "stranger@example.com"));
+
+        verify(reservationRepository).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getContactEmail()).isEqualTo("pax@test.local");
+        verify(bookingEvents).booked(any(), org.mockito.ArgumentMatchers.argThat(list ->
+                "pax@test.local".equals(list.get(0).reservation().getContactEmail())));
+    }
+
+    @Test
+    void aContactEmailGivenByAPassengerForAGroupIsIgnoredForTheirAccountsEmail() {
+        when(reservationRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(reservationMapper.toResponse(any())).thenReturn(new com.basarsy.skyline.reservation.dto.ReservationResponse());
+        var saved = org.mockito.ArgumentCaptor.forClass(Reservation.class);
+
+        service.bookGroup(new com.basarsy.skyline.reservation.dto.GroupReservationRequest(
+                List.of(request().passenger(), new PassengerRequest("Bo", "Lovelace", "P456", LocalDate.of(2015, 1, 1), "TR")),
+                List.of(new com.basarsy.skyline.reservation.dto.GroupReservationRequest.Leg(FLIGHT_ID, CabinClass.ECONOMY, null)),
+                null, null, "stranger@example.com"));
+
+        verify(reservationRepository, org.mockito.Mockito.times(2)).saveAndFlush(saved.capture());
+        assertThat(saved.getAllValues()).extracting(Reservation::getContactEmail).containsOnly("pax@test.local");
+        verify(bookingEvents).booked(any(), org.mockito.ArgumentMatchers.argThat(list -> list.size() == 2
+                && list.stream().allMatch(booked -> "pax@test.local".equals(booked.reservation().getContactEmail()))));
+    }
+
+    @Test
+    void aContactEmailGivenByStaffIsKept() {
+        signInAs("agent@skyline.test", "ROLE_STAFF");
         when(reservationRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
         when(reservationMapper.toResponse(any())).thenReturn(new com.basarsy.skyline.reservation.dto.ReservationResponse());
         var saved = org.mockito.ArgumentCaptor.forClass(Reservation.class);
@@ -219,6 +255,19 @@ class ReservationServiceImplTest {
 
         verify(reservationRepository).saveAndFlush(saved.capture());
         assertThat(saved.getValue().getContactEmail()).isEqualTo("family@example.com");
+    }
+
+    @Test
+    void aStaffBookingWithoutAContactEmailGoesToTheStaffAccountsEmail() {
+        signInAs("agent@skyline.test", "ROLE_ADMIN");
+        when(reservationRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(reservationMapper.toResponse(any())).thenReturn(new com.basarsy.skyline.reservation.dto.ReservationResponse());
+        var saved = org.mockito.ArgumentCaptor.forClass(Reservation.class);
+
+        service.bookFlight(request());
+
+        verify(reservationRepository).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getContactEmail()).isEqualTo("agent@skyline.test");
     }
 
     @Test
@@ -280,6 +329,99 @@ class ReservationServiceImplTest {
 
         verify(scheduleClient, never()).releaseSeat(any(), any());
         verify(scheduleClient, never()).incrementSeat(any());
+    }
+
+    @Test
+    void aReservationOnACancelledFlightIsCancelledAsTheAirlineCancelsItsBookingsWithoutReleasingTheSeat() {
+        // Committed after the flight's cancellation event was handled, so the event left it CONFIRMED.
+        Reservation reservation = existingReservation();
+        reservation.setSeatClaimId(UUID.randomUUID());
+        when(reservationRepository.findById(reservation.getId())).thenReturn(Optional.of(reservation));
+        when(scheduleClient.getFlight(FLIGHT_ID)).thenReturn(flightIn(FLIGHT_ID, FlightStatus.CANCELLED));
+
+        service.cancelReservation(reservation.getId());
+        completeTransaction(TransactionSynchronization.STATUS_COMMITTED);
+
+        verify(flightCancellations).cancelAllOnFlight(FLIGHT_ID);
+        verify(scheduleClient, never()).releaseSeat(any(), any());
+        verify(scheduleClient, never()).incrementSeat(any());
+    }
+
+    @Test
+    void aReservationOnABoardingOrDepartedFlightStillCannotBeCancelled() {
+        for (FlightStatus status : List.of(FlightStatus.BOARDING, FlightStatus.DEPARTED, FlightStatus.ARRIVED)) {
+            Reservation reservation = existingReservation();
+            when(reservationRepository.findById(reservation.getId())).thenReturn(Optional.of(reservation));
+            when(scheduleClient.getFlight(FLIGHT_ID)).thenReturn(flightIn(FLIGHT_ID, status));
+
+            assertThatThrownBy(() -> service.cancelReservation(reservation.getId()))
+                    .isInstanceOfSatisfying(com.basarsy.skyline.common.exception.SkylineException.class, ex -> {
+                        assertThat(ex.getStatus()).isEqualTo(org.springframework.http.HttpStatus.BAD_REQUEST);
+                        assertThat(ex.getMessage())
+                                .isEqualTo("Cannot cancel reservation for a flight that has departed or is boarding");
+                    });
+            assertThat(reservation.getStatus()).isEqualTo(ReservationStatus.CONFIRMED);
+        }
+        verify(flightCancellations, never()).cancelAllOnFlight(any());
+    }
+
+    @Test
+    void aBookingWhoseFlightIsCancelledAfterItsSeatIsClaimedIsRefusedAndTheClaimGivenBack() {
+        when(reservationRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(reservationMapper.toResponse(any())).thenReturn(new com.basarsy.skyline.reservation.dto.ReservationResponse());
+        cancelFlightOnceClaimed(FLIGHT_ID);
+
+        assertThatThrownBy(() -> service.bookFlight(request()))
+                .isInstanceOfSatisfying(com.basarsy.skyline.common.exception.SkylineException.class,
+                        ex -> assertThat(ex.getStatus()).isEqualTo(org.springframework.http.HttpStatus.CONFLICT))
+                .hasMessage("This flight was cancelled while it was being booked");
+        var claim = org.mockito.ArgumentCaptor.forClass(ScheduleClient.SeatClaims.class);
+        verify(scheduleClient).claimSeats(org.mockito.ArgumentMatchers.eq(FLIGHT_ID), claim.capture());
+        org.mockito.Mockito.verifyNoInteractions(bookingEvents);
+
+        completeTransaction(TransactionSynchronization.STATUS_ROLLED_BACK);
+
+        verify(scheduleClient).releaseSeats(FLIGHT_ID, claim.getValue());
+    }
+
+    @Test
+    void aGroupBookingIsRefusedWhenAnyLegIsCancelledAfterItsSeatsAreClaimedAndEveryLegsClaimsAreGivenBack() {
+        UUID returnFlight = UUID.randomUUID();
+        when(scheduleClient.getFlight(returnFlight)).thenReturn(flightIn(returnFlight, FlightStatus.SCHEDULED));
+        when(reservationRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(reservationMapper.toResponse(any())).thenReturn(new com.basarsy.skyline.reservation.dto.ReservationResponse());
+        // The outbound leg's flight is cancelled once its seats are claimed, while the return leg is booked.
+        cancelFlightOnceClaimed(FLIGHT_ID);
+
+        assertThatThrownBy(() -> service.bookGroup(new com.basarsy.skyline.reservation.dto.GroupReservationRequest(
+                List.of(request().passenger()),
+                List.of(new com.basarsy.skyline.reservation.dto.GroupReservationRequest.Leg(FLIGHT_ID, CabinClass.ECONOMY, null),
+                        new com.basarsy.skyline.reservation.dto.GroupReservationRequest.Leg(returnFlight, CabinClass.ECONOMY, null)),
+                List.of())))
+                .hasMessage("This flight was cancelled while it was being booked");
+        var outbound = org.mockito.ArgumentCaptor.forClass(ScheduleClient.SeatClaims.class);
+        var inbound = org.mockito.ArgumentCaptor.forClass(ScheduleClient.SeatClaims.class);
+        verify(scheduleClient).claimSeats(org.mockito.ArgumentMatchers.eq(FLIGHT_ID), outbound.capture());
+        verify(scheduleClient).claimSeats(org.mockito.ArgumentMatchers.eq(returnFlight), inbound.capture());
+        org.mockito.Mockito.verifyNoInteractions(bookingEvents);
+
+        completeTransaction(TransactionSynchronization.STATUS_ROLLED_BACK);
+
+        verify(scheduleClient).releaseSeats(FLIGHT_ID, outbound.getValue());
+        verify(scheduleClient).releaseSeats(returnFlight, inbound.getValue());
+    }
+
+    /** The schedule service cancels the flight right after it grants the seat claim (before the booking commits). */
+    private void cancelFlightOnceClaimed(UUID flightId) {
+        org.mockito.Mockito.doAnswer(inv -> {
+            when(scheduleClient.getFlight(flightId)).thenReturn(flightIn(flightId, FlightStatus.CANCELLED));
+            return null;
+        }).when(scheduleClient).claimSeats(org.mockito.ArgumentMatchers.eq(flightId), any());
+    }
+
+    private static FlightResponse flightIn(UUID flightId, FlightStatus status) {
+        return FlightResponse.builder().id(flightId).status(status).availableSeats(100).basePrice(BigDecimal.TEN)
+                .departureTime(NOW.plusDays(2)).build();
     }
 
     @Test
@@ -369,6 +511,56 @@ class ReservationServiceImplTest {
     }
 
     @Test
+    void myTripsFetchEachFlightOnceHoweverManyReservationsAreOnIt() {
+        Reservation ada = existingReservation();
+        Reservation alan = existingReservation();
+        Reservation returnLeg = existingReservation();
+        UUID returnFlight = UUID.randomUUID();
+        returnLeg.setFlightId(returnFlight);
+        when(reservationRepository.findByPassenger_UserId(org.mockito.ArgumentMatchers.eq(USER_ID), any()))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(ada, alan, returnLeg)));
+        when(reservationMapper.toResponse(any()))
+                .thenAnswer(inv -> new com.basarsy.skyline.reservation.dto.ReservationResponse());
+
+        var trips = service.getMyReservations(org.springframework.data.domain.PageRequest.of(0, 50));
+
+        assertThat(trips.getContent()).hasSize(3);
+        assertThat(trips.getContent().get(1).getFlight().getId()).isEqualTo(FLIGHT_ID);
+        verify(scheduleClient, org.mockito.Mockito.times(1)).getFlight(FLIGHT_ID);
+        verify(scheduleClient, org.mockito.Mockito.times(1)).getFlight(returnFlight);
+    }
+
+    @Test
+    void myTripsAreReadFiftyAtMostPerPage() {
+        when(reservationRepository.findByPassenger_UserId(org.mockito.ArgumentMatchers.eq(USER_ID), any()))
+                .thenReturn(org.springframework.data.domain.Page.empty());
+
+        service.getMyReservations(org.springframework.data.domain.PageRequest.of(3, 2000,
+                org.springframework.data.domain.Sort.by("bookedAt").descending()));
+
+        var pageable = org.mockito.ArgumentCaptor.forClass(org.springframework.data.domain.Pageable.class);
+        verify(reservationRepository).findByPassenger_UserId(org.mockito.ArgumentMatchers.eq(USER_ID),
+                pageable.capture());
+        assertThat(pageable.getValue().getPageSize()).isEqualTo(50);
+        assertThat(pageable.getValue().getPageNumber()).isEqualTo(3);
+        assertThat(pageable.getValue().getSort()).isEqualTo(
+                org.springframework.data.domain.Sort.by("bookedAt").descending());
+    }
+
+    @Test
+    void aTripWhoseFlightCannotBeReadIsStillListedWithoutIt() {
+        when(reservationRepository.findByPassenger_UserId(org.mockito.ArgumentMatchers.eq(USER_ID), any()))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(existingReservation())));
+        when(reservationMapper.toResponse(any()))
+                .thenAnswer(inv -> new com.basarsy.skyline.reservation.dto.ReservationResponse());
+        when(scheduleClient.getFlight(FLIGHT_ID)).thenThrow(new RuntimeException("Read timed out"));
+
+        var trips = service.getMyReservations(org.springframework.data.domain.PageRequest.of(0, 50));
+
+        assertThat(trips.getContent()).singleElement().satisfies(trip -> assertThat(trip.getFlight()).isNull());
+    }
+
+    @Test
     void anAnonymousCallerIsUnauthenticated() {
         SecurityContextHolder.getContext().setAuthentication(new org.springframework.security.authentication
                 .AnonymousAuthenticationToken("key", "anonymousUser", List.of(new SimpleGrantedAuthority("ROLE_ANONYMOUS"))));
@@ -402,6 +594,12 @@ class ReservationServiceImplTest {
                 reservation.getPassenger().getUserId(), "Ada", "Lovelace", "P12345789", LocalDate.of(1990, 1, 1), "TR"));
         response.setContactEmail("pax@test.local");
         return response;
+    }
+
+    private static void signInAs(String email, String role) {
+        var principal = new SkylineUserDetails(UUID.randomUUID(), email, null, List.of(new SimpleGrantedAuthority(role)));
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
     }
 
     private static ReservationRequest request() {

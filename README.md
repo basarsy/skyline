@@ -106,7 +106,7 @@ Staff and admins get a separate console at `/ops`, gated by role: a passenger wh
 
 <img src=".github/screenshots/08-ops-board.png" alt="Operations flight board: counts per status, and a table of flights with route, times, aircraft, status, seats left and base price" width="100%" />
 
-**8. Run a flight.** The status machine (`SCHEDULED → BOARDING → DEPARTED → ARRIVED`, with `DELAYED` and `CANCELLED` branches) offers only the moves allowed from the current state. Boarding is refused until a captain and a first officer are assigned (the schedule service checks with the crew service). Cancelling is admin-only, and every booking on the flight is cancelled through a Kafka event.
+**8. Run a flight.** The status machine (`SCHEDULED → BOARDING → DEPARTED → ARRIVED`, with `DELAYED` and `CANCELLED` branches) offers only the moves allowed from the current state. Boarding and departure are refused until a captain and a first officer are assigned and no crew member is on another flight at the same time or past their license (the schedule service checks with the crew service, at the flights' current expected times). Cancelling is admin-only, and every booking on the flight is cancelled through a Kafka event.
 
 <img src=".github/screenshots/09-ops-flight.png" alt="Flight SK101 in the ops console: status steps, a crew manifest missing its captain and first officer, seat inventory, and a cancel section" width="100%" />
 
@@ -203,7 +203,7 @@ Each service owns its own `entity`, `dto`, `mapper`, `repository`, `service`, an
 | Caching | Redis 7 |
 | ORM | Spring Data JPA / Hibernate |
 | Migrations | Flyway |
-| Auth | Spring Security + JWT (jjwt 0.12.6) |
+| Auth | Spring Security + JWT (jjwt 0.13, RS256) |
 | Mapping | MapStruct 1.6 |
 | Validation | Jakarta Bean Validation |
 | Docs | SpringDoc OpenAPI / Swagger UI (schedule, checkin) |
@@ -240,7 +240,7 @@ FlightCrew (join) ──── Flight
 **`Flight`** — route + aircraft + departure time + seat count + base price
 - Status machine: `SCHEDULED → BOARDING → DEPARTED → ARRIVED`
 - Side paths: `→ CANCELLED`, and `SCHEDULED → DELAYED → SCHEDULED/BOARDING` through the delay endpoint (a delay always has an expected time). Boarding is one-way: a boarding flight that is delayed stays `BOARDING`, so sales never reopen
-- An aircraft flies one flight at a time, with 30 minutes on the ground in between (a delayed flight counts at its expected times); creating or editing a flight that breaks this is refused with `409`
+- An aircraft flies one flight at a time, with 30 minutes on the ground in between (a delayed flight counts at its expected times); creating a flight, or editing one onto another aircraft or to new times, that breaks this is refused with `409`. An edit that keeps the aircraft and times (price, number) is not checked, so another flight delayed into its slot does not block it. A delay is a fact and is always accepted: when it runs into the aircraft's next flight, `AIRCRAFT_CONFLICT flight=<number> aircraft=<tail> overlaps=<other>` is logged at WARN for ops
 
 **`Reservation`** — passenger + flight + cabin class + seat + PNR
 - Status: `PENDING → CONFIRMED → CHECKED_IN`
@@ -263,8 +263,17 @@ Base path: `/api/v1`
 ### Auth (skyline-auth · :8083)
 ```
 POST   /auth/register              Register passenger
-POST   /auth/login                 Login → JWT (10 wrong passwords in a row lock the account for 15 min;
-                                   a locked account gets the same 401 as a wrong password)
+POST   /auth/login                 Login → JWT. After 5 wrong passwords in a row, each further one makes the
+                                   account wait 1, 2, 4, ... s (at most 30 s) before the next attempt is
+                                   checked; an attempt during the wait gets the same 401 as a wrong password.
+                                   Never a lockout: a successful login returns a `deviceToken` for that
+                                   browser, and a login sending it (optional `deviceToken` field) skips the
+                                   wait (the password is still checked), so failures by someone else can't
+                                   keep the owner out. 10 wrong passwords in a row with one device token
+                                   revoke it; tokens unused for 90 days expire; 20 kept per account
+                                   (newest first). A client that never sends a token (a script) adds one
+                                   per login and can push a browser's token out of those 20; that browser
+                                   is then an unknown device again (at most the 30 s wait)
 POST   /auth/refresh               Refresh token
 GET    /auth/me                    Current user                [any authenticated]
 ```
@@ -385,7 +394,7 @@ POST   /notifications/{id}/read    Mark one read (someone else's: 404)          
 POST   /notifications/read-all     Mark all read                                             [signed in]
 ```
 
-Bookings (`POST /reservations`, `POST /reservations/group`) take an optional `contactEmail`: where the confirmation and flight changes are emailed. It defaults to the account's email and is left out of the public PNR view.
+The confirmation, reminders and flight changes for a booking (`POST /reservations`, `POST /reservations/group`) are emailed to the booker's account address, which is left out of the public PNR view. Both endpoints are PASSENGER-only, and a `contactEmail` in the request is ignored, so a free account can't have Skyline email someone else. (The reservation service would use a STAFF or ADMIN caller's `contactEmail`, but no staff booking endpoint is exposed over HTTP.) Passenger first and last names must start with a letter and contain only letters (any script), combining marks, spaces, hyphens, apostrophes and periods, at most 128 characters; a period must be followed by a space or end the name ("J. R.", "Jr."), so a bare domain such as "evil.com", which mail clients turn into a link, is refused; passport number and nationality at most 64. Anything else is a 400 with field errors.
 
 ### Dates and times
 
@@ -450,7 +459,7 @@ All endpoints return a consistent `ApiResponse<T>`:
 **Seat Availability**
 - Optimistic locking (`@Version`) prevents double-booking under concurrent requests
 - Atomic decrement via `@Modifying` JPQL query
-- Cross-service seat management via internal OpenFeign calls (schedule ↔ reservation). Each booking holds its seat under a **claim** id the reservation service chooses (`PUT /flights/{id}/inventory/claims` with every passenger's claim on that flight, all or none, in one call per leg; `POST …/claims/release` and `DELETE …/claims/{claimId}` give seats back; `seat_claims` in schedule): claiming twice takes one seat, releasing a claim that never landed gives nothing back, and a claim that arrives after its own release is refused. The release is registered before the claim call, so a booking that rolls back (even after a timed-out claim) returns its seat, and a cancellation releases it by the id kept on the reservation. When a commit's outcome is unknown the seat is kept and `SEAT_CLAIM_UNKNOWN` is logged; a failed release logs `SEAT_RELEASE_FAILED`, and releasing again is safe
+- Cross-service seat management via internal OpenFeign calls (schedule ↔ reservation). Each booking holds its seat under a **claim** id the reservation service chooses (`PUT /flights/{id}/inventory/claims` with every passenger's claim on that flight, all or none, in one call per leg; `POST …/claims/release` and `DELETE …/claims/{claimId}` give seats back; `seat_claims` in schedule): claiming twice takes one seat, releasing a claim that never landed gives nothing back, and a claim that arrives after its own release is refused. The release is registered before the claim call, so a booking that rolls back (even after a timed-out claim) returns its seat, and a cancellation releases it by the id kept on the reservation. When a commit's outcome is unknown the seat is kept and `SEAT_CLAIM_UNKNOWN` is logged; a release that fails (the schedule service is unreachable) is queued in `pending_seat_releases` and retried by a scheduled job with exponential backoff until it goes through (releasing again is safe; `skyline.seat-releases.*` settings, `SEAT_RELEASE_FAILING` logged once one keeps failing). A pre-claim booking's plain increment is not retried (repeating it could add a seat) and logs `SEAT_RELEASE_FAILED`
 - Sales close **1 hour** before the scheduled departure, with check-in and online add-ons: search stops listing the flight and booking it is refused, so every seat sold can still be checked in
 
 **Check-In Window**
@@ -467,6 +476,7 @@ All endpoints return a consistent `ApiResponse<T>`:
 - Crew members cannot be double-assigned to overlapping flights (delayed flights count at their expected times; checked in one call to the schedule service, under a lock per crew member so two concurrent assignments can't both pass)
 - Crew is assigned or removed only until the flight departs (scheduled, delayed or boarding); from then on the manifest is fixed: it is the record of who flew
 - License expiry is validated at assignment time
+- Before boarding and departure the crew is checked again against where the flights are now (delays and reschedules included): the check fails, naming the crew member and the other flight, when one of them has another flight overlapping this one at the expected times, or a license that expires before the expected departure date
 
 **Delays and gates**
 - `departureTime`/`arrivalTime` are always the scheduled times. A delay sets `estimatedDepartureTime` (and the response derives `estimatedArrivalTime` by the same shift); lifting it, moving a DELAYED flight back to SCHEDULED, or rescheduling the flight clears it
@@ -511,8 +521,8 @@ cd skyline
 
 # Create your environment file
 cp .env.example .env
-# Edit .env and set JWT_SECRET, SKYLINE_INTERNAL_API_KEY, POSTGRES_PASSWORD and REDIS_PASSWORD
-# (each: openssl rand -hex 32)
+# Edit .env and set SKYLINE_INTERNAL_API_KEY, POSTGRES_PASSWORD and REDIS_PASSWORD
+# (each: openssl rand -hex 32), and the JWT key pair (see "JWT signing keys" below)
 
 # Build and start everything (infrastructure + all services)
 docker compose up --build --wait   # returns once every service reports healthy
@@ -531,7 +541,7 @@ cd skyline
 docker compose up -d auth-db fleet-db route-db schedule-db reservation-db checkin-db crew-db notification-db redis kafka mailpit
 
 # Configure secrets (see .env.example) and export them in each terminal
-cp .env.example .env   # then fill in JWT_SECRET, SKYLINE_INTERNAL_API_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD
+cp .env.example .env   # then fill in the JWT key pair, SKYLINE_INTERNAL_API_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD
 set -a; source .env; set +a
 
 # Build all modules
@@ -593,7 +603,7 @@ Every request is one trace, from the gateway through every service it reaches:
 - **Logs**: every line logged while handling a request carries its trace and span ids
 - **`X-Trace-Id`**: every response carries its trace id. The web app shows it as a reference on a server error, for support to find that exact request in every service's logs (always) and in Jaeger (when the request was sampled)
 - **Metrics**: each service exposes Prometheus metrics at `/actuator/prometheus`, unauthenticated like the rest of `/actuator`: it relies on service ports being private (the gateway routes nothing to `/actuator`, and compose binds them to localhost). In a deployment where they aren't, put them behind a network policy
-- **Not traced**: requests to `/actuator` (health probes, scrapes) and scheduled job runs (the outbox and email pollers), which would bury real requests
+- **Not traced**: requests to `/actuator` (health probes, scrapes) and scheduled job runs (the outbox, email and seat-release pollers), which would bury real requests
 
 Nothing is exported by default: spans go out over OTLP only when `MANAGEMENT_OTLP_TRACING_ENDPOINT` is set. To see traces and metrics locally, start the stack with the observability overlay, which adds Jaeger and Prometheus and traces every request:
 
@@ -616,11 +626,12 @@ Each service reads configuration from its own `application.yml`. Infrastructure 
 | `REDIS_HOST` | Redis host | `localhost` |
 | `REDIS_PORT` | Redis port | `6379` |
 | `REDIS_PASSWORD` | **Required by compose.** Redis `requirepass`; used by fleet, route, crew (caches), reservation (seat holds) and the gateway (rate limits) | — (compose refuses to start) |
-| `JWT_SECRET` | **Required.** HS256 signing key, min 32 bytes, identical across services | — (startup fails) |
+| `JWT_PUBLIC_KEY` | **Required** by every service. RSA public key (X.509 `BEGIN PUBLIC KEY` PEM, ≥ 2048 bits) that access tokens are verified with | — (startup fails) |
+| `JWT_PRIVATE_KEY` | **Required** by skyline-auth, and given to no other service. RSA private key (PKCS#8 `BEGIN PRIVATE KEY` PEM) that tokens are signed with; must match `JWT_PUBLIC_KEY` | — (startup fails) |
 | `SKYLINE_INTERNAL_API_KEY` | **Required.** Shared service-to-service key (grants `ROLE_SERVICE`), min 32 bytes | — (startup fails) |
 | `KAFKA_BOOTSTRAP_SERVERS` | Kafka brokers | `localhost:9092` |
-| `JWT_EXPIRY_MS` | Access token TTL in ms | `900000` |
-| `JWT_REFRESH_EXPIRY_MS` | Refresh token TTL in ms | `604800000` |
+| `JWT_EXPIRY_MS` | (auth) Access token TTL in ms | `900000` |
+| `JWT_REFRESH_EXPIRY_MS` | (auth) Refresh token TTL in ms | `604800000` |
 | `FLEET_SERVICE_URL` | Fleet service base URL | `http://localhost:8081` |
 | `ROUTE_SERVICE_URL` | Route service base URL | `http://localhost:8082` |
 | `CREW_SERVICE_URL` | Crew service base URL | `http://localhost:8086` |
@@ -645,6 +656,19 @@ Each service reads configuration from its own `application.yml`. Infrastructure 
 | `SKYLINE_KAFKA_CONSUMERRETRY_*` | (reservation, notification) `INITIALINTERVAL`, `MULTIPLIER`, `MAXINTERVAL`, `MAXELAPSEDTIME` (`skyline.kafka.consumer-retry.*`): how a failing record is retried before it is dead-lettered | `1s`, `2`, `60s`, `5m` |
 
 > Public registration always creates `PASSENGER` accounts. Set `SKYLINE_ADMIN_EMAIL` / `SKYLINE_ADMIN_PASSWORD` on the auth service to bootstrap the first `ADMIN`, who can then create further `STAFF` and `ADMIN` accounts with `POST /users`.
+
+#### JWT signing keys
+
+Tokens are signed with RS256. skyline-auth alone holds the private key and signs; every service verifies with the public key, so a compromised service can read tokens but not mint them (an ADMIN token, say). Tokens carry `iss: skyline-auth` and `aud: skyline`, and the services reject any token without both, or signed with any other key or algorithm (the HS256 tokens of older versions included). Generate one key pair per deployment and append it to `.env`:
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt-private.pem   # PKCS#8: skyline-auth only
+openssl pkey -in jwt-private.pem -pubout -out jwt-public.pem                        # every service
+printf 'JWT_PRIVATE_KEY="%s"\nJWT_PUBLIC_KEY="%s"\n' "$(cat jwt-private.pem)" "$(cat jwt-public.pem)" >> .env
+rm jwt-private.pem jwt-public.pem   # or keep the private key somewhere safe, never in the repository
+```
+
+Compose passes `JWT_PRIVATE_KEY` to `auth-service` only, and `JWT_PUBLIC_KEY` to every service. (Started from a shell that sourced `.env`, every service sees both, but only skyline-auth reads the private key.) A service refuses to start if its key is missing or is not an RSA key of at least 2048 bits, and skyline-auth also if its private key doesn't belong to the public key. A new key pair signs everyone out: their tokens no longer verify. The tests use a TEST ONLY pair kept in skyline-common's tests (`TestJwtKeys`); never configure it anywhere.
 
 ---
 
@@ -696,7 +720,7 @@ check-in and seat assignment, flight cancellation over Kafka, crew manifests and
 It only runs with the `e2e` profile and needs the stack to be up:
 
 ```bash
-cp .env.example .env            # set the secrets, SKYLINE_ADMIN_EMAIL and SKYLINE_ADMIN_PASSWORD, and raise
+cp .env.example .env            # set the secrets (and the JWT key pair), SKYLINE_ADMIN_EMAIL and SKYLINE_ADMIN_PASSWORD, and raise
                                 # SKYLINE_RATE_LIMIT_REPLENISH / _BURST (e.g. 1000 / 2000): the suite logs in a lot
 set -a; source .env; set +a
 docker compose up -d --build --wait
@@ -709,7 +733,7 @@ Override the target with `-Dskyline.e2e.baseUrl=...` if the gateway is not on `l
 The suite connects to the auth database on `localhost:5433` with `POSTGRES_PASSWORD` from the environment.
 
 CI runs `./mvnw -B verify` on every push and PR to `main`, then an `e2e` job that boots the stack with
-throwaway secrets (and high rate limits) and runs the end-to-end suite. A `web` job lints, type-checks,
+throwaway secrets and JWT key pair (and high rate limits) and runs the end-to-end suite. A `web` job lints, type-checks,
 unit-tests and builds `skyline-web` and runs its Playwright suite against the mocked API. CodeQL scans the
 Java and TypeScript code, and Dependabot proposes weekly dependency updates.
 

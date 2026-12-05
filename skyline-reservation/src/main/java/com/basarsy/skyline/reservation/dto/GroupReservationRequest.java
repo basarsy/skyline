@@ -16,7 +16,8 @@ import java.util.UUID;
  * Several passengers on one or more flights (a round trip, a connection), booked together: one reservation per
  * passenger per leg, all sharing a booking group. Each passenger may have one seat per leg; a chosen seat must
  * be held by the caller for that passenger ({@code POST /reservations/seat-holds}). {@code contactEmail} is where
- * messages about the booking go; the account's email when omitted.
+ * messages about the booking go, honoured only for staff booking for a customer: a passenger's booking always goes
+ * to their account's email.
  */
 public record GroupReservationRequest(
         @NotEmpty @Size(max = 9) @Valid List<PassengerRequest> passengers,

@@ -11,6 +11,7 @@ import com.basarsy.skyline.fleet.entity.AircraftStatus;
 import com.basarsy.skyline.fleet.mapper.AircraftMapper;
 import com.basarsy.skyline.fleet.repository.AircraftRepository;
 import com.basarsy.skyline.fleet.repository.AircraftTypeRepository;
+import java.util.Locale;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -52,7 +53,7 @@ public class AircraftServiceImpl implements AircraftService {
     @Transactional
     @CacheEvict(value = "aircrafts", allEntries = true)
     public AircraftResponse create(AircraftRequest request) {
-        var tailNumber = request.tailNumber().trim().toUpperCase();
+        var tailNumber = request.tailNumber().trim().toUpperCase(Locale.ROOT);
         if (aircraftRepository.existsByTailNumberIgnoreCase(tailNumber)) {
             throw new SkylineException("Aircraft with tail number already exists", HttpStatus.CONFLICT);
         }

@@ -17,23 +17,28 @@ public interface UserRepository extends JpaRepository<User, UUID>, JpaSpecificat
     boolean existsByEmail(String email);
 
     /**
-     * Claims one login attempt before its password is checked: counted unless the account is locked at
-     * {@code now}, and the {@code maxAttempts}-th in a row locks it until {@code lockUntil} (the count starts
-     * again). One statement, so however many attempts arrive at once, at most {@code maxAttempts} passwords are
-     * checked per lock. Returns 0 when the account is locked (no attempt allowed), 1 otherwise.
+     * Claims one login attempt before its password is checked: refused (returns 0) while the account is held off
+     * at {@code now}, otherwise counted as a failure (returns 1) until a success clears it. The first
+     * {@code freeFailures} in a row are free; each further one holds the account off for 1, 2, 4, ... seconds, at
+     * most {@code maxDelaySeconds}. One statement, so however many attempts arrive at once, only one is checked per
+     * window. Native: JPQL can't add a computed number of seconds to a timestamp. (The exponent is bounded so a long
+     * run of failures can't overflow it.)
      */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("""
-            UPDATE User u
-            SET u.lockedUntil = CASE WHEN u.failedLogins + 1 >= :maxAttempts THEN :lockUntil ELSE u.lockedUntil END,
-                u.failedLogins = CASE WHEN u.failedLogins + 1 >= :maxAttempts THEN 0 ELSE u.failedLogins + 1 END,
-                u.updatedAt = :now
-            WHERE u.id = :id AND (u.lockedUntil IS NULL OR u.lockedUntil <= :now)
+    @Query(nativeQuery = true, value = """
+            UPDATE users
+            SET locked_until = CASE WHEN failed_logins + 1 > :freeFailures
+                    THEN CAST(:now AS TIMESTAMP) + make_interval(secs => LEAST(:maxDelaySeconds,
+                            power(2, LEAST(failed_logins - :freeFailures, 30))))
+                    ELSE NULL END,
+                failed_logins = failed_logins + 1,
+                updated_at = :now
+            WHERE id = :id AND (locked_until IS NULL OR locked_until <= :now)
             """)
-    int claimLoginAttempt(@Param("id") UUID id, @Param("maxAttempts") int maxAttempts,
-            @Param("now") LocalDateTime now, @Param("lockUntil") LocalDateTime lockUntil);
+    int claimLoginAttempt(@Param("id") UUID id, @Param("freeFailures") int freeFailures,
+            @Param("maxDelaySeconds") long maxDelaySeconds, @Param("now") LocalDateTime now);
 
-    /** A successful login: the attempts it claimed are given back, and any lock that ended is cleared. */
+    /** A successful login: the attempts it claimed are given back, and any delay is cleared. */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("UPDATE User u SET u.failedLogins = 0, u.lockedUntil = null, u.updatedAt = :now WHERE u.id = :id")
     int clearFailedLogins(@Param("id") UUID id, @Param("now") LocalDateTime now);

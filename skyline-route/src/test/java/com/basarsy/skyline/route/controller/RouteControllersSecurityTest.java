@@ -19,6 +19,7 @@ import com.basarsy.skyline.common.security.JwtAuthenticationEntryPoint;
 import com.basarsy.skyline.common.security.JwtAuthenticationFilter;
 import com.basarsy.skyline.common.security.JwtService;
 import com.basarsy.skyline.common.security.SkylineUserDetails;
+import com.basarsy.skyline.common.security.TestJwtTokens;
 import com.basarsy.skyline.route.dto.AirportResponse;
 import com.basarsy.skyline.route.dto.AirportSummary;
 import com.basarsy.skyline.route.dto.RouteResponse;
@@ -59,9 +60,6 @@ class RouteControllersSecurityTest {
 
     @Autowired
     private MockMvc mvc;
-
-    @Autowired
-    private JwtService jwtService;
 
     @MockitoBean
     private AirportService airportService;
@@ -255,6 +253,6 @@ class RouteControllersSecurityTest {
     private String bearer(String role) {
         var user = new SkylineUserDetails(UUID.randomUUID(), "user@skyline.test", null,
                 List.of(new SimpleGrantedAuthority(role)));
-        return "Bearer " + jwtService.generateAccessToken(user);
+        return "Bearer " + TestJwtTokens.accessToken(user);
     }
 }

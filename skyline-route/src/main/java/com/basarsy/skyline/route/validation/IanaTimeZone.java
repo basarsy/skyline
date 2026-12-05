@@ -11,6 +11,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.time.ZoneId;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * An IANA region time zone the JVM knows, such as {@code Europe/Istanbul}. Search days, check-in windows and every
@@ -33,15 +34,21 @@ public @interface IanaTimeZone {
 
     class Validator implements ConstraintValidator<IanaTimeZone, String> {
 
-        /** The region ids (getAvailableZoneIds copies the whole list on every call). */
-        private static final Set<String> REGIONS = Set.copyOf(ZoneId.getAvailableZoneIds());
+        /**
+         * The region ids that follow daylight saving rules (getAvailableZoneIds copies the whole list on every
+         * call). It also lists fixed-offset ids such as {@code Etc/GMT-3}, {@code UTC} and {@code GMT0}, which
+         * have no rules to follow, so those are left out.
+         */
+        private static final Set<String> REGIONS = ZoneId.getAvailableZoneIds().stream()
+                .filter(id -> !ZoneId.of(id).getRules().isFixedOffset())
+                .collect(Collectors.toUnmodifiableSet());
 
         @Override
         public boolean isValid(String value, ConstraintValidatorContext context) {
             return value == null || isRegion(value);
         }
 
-        /** Whether {@code zone} is an IANA region id this JVM knows. */
+        /** Whether {@code zone} is an IANA region id this JVM knows, other than a fixed offset. */
         public static boolean isRegion(String zone) {
             return REGIONS.contains(zone);
         }

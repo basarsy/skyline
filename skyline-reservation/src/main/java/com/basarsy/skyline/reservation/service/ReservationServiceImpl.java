@@ -17,6 +17,8 @@ import com.basarsy.skyline.reservation.dto.AncillaryPurchaseRequest;
 import com.basarsy.skyline.reservation.entity.ReservationAncillary;
 import com.basarsy.skyline.reservation.entity.SalesChannel;
 import com.basarsy.skyline.reservation.event.BookingEvents;
+import com.basarsy.skyline.reservation.listener.FlightCancellationListener;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -49,6 +51,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
@@ -71,6 +74,7 @@ public class ReservationServiceImpl implements ReservationService {
     private static final java.util.Set<String> PRIVILEGED_ROLES = java.util.Set.of("ROLE_STAFF", "ROLE_ADMIN", "ROLE_SERVICE");
     /** The schedule service's rule (it refuses the seat too): sales close an hour before the scheduled departure. */
     static final Duration SALES_CLOSE_BEFORE = Duration.ofHours(1);
+    static final int MY_TRIPS_MAX_PAGE_SIZE = 50;
 
     private final ReservationRepository reservationRepository;
     private final PassengerRepository passengerRepository;
@@ -85,6 +89,8 @@ public class ReservationServiceImpl implements ReservationService {
     private final ReservationAncillaryRepository ancillaryRepository;
     private final AncillaryService ancillaryService;
     private final BookingEvents bookingEvents;
+    private final FlightCancellationListener flightCancellations;
+    private final SeatReleaseRetrier seatReleases;
     private final Clock clock;
 
     @Override
@@ -98,6 +104,7 @@ public class ReservationServiceImpl implements ReservationService {
         FareType fareType = request.fareType() == null ? FareType.STANDARD : request.fareType();
         Reservation saved = createReservation(flight, request.passenger(), request.cabinClass(), fareType,
                 currentUserId, null, contactEmail(request.contactEmail()), seatClaim);
+        refuseIfCancelledMeanwhile(flight.getId());
         bookingEvents.booked(saved.getId(), List.of(new BookingEvents.Booked(saved, flight)));
         return enrichReservationResponse(saved, flight);
     }
@@ -160,6 +167,8 @@ public class ReservationServiceImpl implements ReservationService {
                 total = total.add(reservation.getTotalPrice());
             }
         }
+        // After every leg's seats are claimed, as close to the commit as the booking gets.
+        request.legs().forEach(leg -> refuseIfCancelledMeanwhile(leg.flightId()));
         // Totals include seats and add-ons bought above, so the event is recorded last.
         bookingEvents.booked(groupId, events);
         return new GroupReservationResponse(groupId, booked, total, pricing.currency());
@@ -251,9 +260,25 @@ public class ReservationServiceImpl implements ReservationService {
         return claimIds;
     }
 
-    /** Where messages about a new booking go: the one given, else the account's email. */
+    /**
+     * The flight may be cancelled after its seat was claimed. Its cancellation event then finds no booking to
+     * cancel (this one is not committed yet), and the booking would commit as CONFIRMED on a cancelled flight.
+     * Refusing it rolls the transaction back, and the claim's give-back runs.
+     */
+    private void refuseIfCancelledMeanwhile(UUID flightId) {
+        if (scheduleClient.getFlight(flightId).getStatus() == FlightStatus.CANCELLED) {
+            throw new SkylineException("This flight was cancelled while it was being booked", HttpStatus.CONFLICT);
+        }
+    }
+
+    /**
+     * Where messages about a new booking go. A passenger's go to their own account's email, whatever they send:
+     * accounts are free and bookings unpaid, so honouring a given address would let anyone have Skyline email
+     * strangers. Staff booking for a customer (at the counter) may give the customer's address; else their own.
+     */
     private static String contactEmail(String requested) {
-        return requested != null && !requested.isBlank() ? requested.trim() : CallerAccess.currentUserEmail();
+        return CallerAccess.isStaffOrAdmin() && requested != null && !requested.isBlank() ? requested.trim()
+                : CallerAccess.currentUserEmail();
     }
 
     private Reservation createReservation(FlightResponse flight, PassengerRequest passengerRequest, CabinClass cabin,
@@ -293,7 +318,7 @@ public class ReservationServiceImpl implements ReservationService {
     @Override
     @Transactional(readOnly = true)
     public ReservationResponse getReservationByPnr(String pnr, String lastName) {
-        Reservation reservation = reservationRepository.findByPnr(pnr.trim().toUpperCase())
+        Reservation reservation = reservationRepository.findByPnr(pnr.trim().toUpperCase(Locale.ROOT))
                 .orElseThrow(ReservationServiceImpl::pnrNotFound);
 
         // Staff, internal services and the booking owner see the full reservation.
@@ -317,7 +342,11 @@ public class ReservationServiceImpl implements ReservationService {
     @Transactional(readOnly = true)
     public Page<ReservationResponse> getMyReservations(Pageable pageable) {
         // A user with no bookings yet gets an empty page, not a 404.
-        Page<Reservation> page = reservationRepository.findByPassenger_UserId(getCurrentUserId(), pageable);
+        Page<Reservation> page = reservationRepository.findByPassenger_UserId(getCurrentUserId(), capped(pageable));
+        // Each flight of the page read once (a round trip's passengers share theirs), not once per reservation.
+        Map<UUID, FlightResponse> flights = new HashMap<>();
+        page.getContent().stream().map(Reservation::getFlightId).distinct()
+                .forEach(flightId -> flights.put(flightId, findFlight(flightId)));
         // Every add-on line of the page in one query, not one per reservation.
         Map<UUID, List<AncillaryLineResponse>> lines = page.isEmpty() ? Map.of()
                 : ancillaryRepository.findByReservation_IdInOrderByCreatedAtAsc(
@@ -325,7 +354,20 @@ public class ReservationServiceImpl implements ReservationService {
                         .stream()
                         .collect(Collectors.groupingBy(line -> line.getReservation().getId(),
                                 Collectors.mapping(AncillaryLineResponse::of, Collectors.toList())));
-        return page.map(r -> enrichReservationResponse(r, null, lines.getOrDefault(r.getId(), List.of())));
+        return page.map(r -> enrichReservationResponse(r, flights.get(r.getFlightId()),
+                lines.getOrDefault(r.getId(), List.of())));
+    }
+
+    /**
+     * At most {@link #MY_TRIPS_MAX_PAGE_SIZE} trips a page (the web app asks for that many): each distinct flight
+     * on a page is a call to the schedule service, so a client can't ask for thousands at once.
+     */
+    private static Pageable capped(Pageable pageable) {
+        if (pageable.isUnpaged()) {
+            return PageRequest.of(0, MY_TRIPS_MAX_PAGE_SIZE, pageable.getSort());
+        }
+        return pageable.getPageSize() <= MY_TRIPS_MAX_PAGE_SIZE ? pageable
+                : PageRequest.of(pageable.getPageNumber(), MY_TRIPS_MAX_PAGE_SIZE, pageable.getSort());
     }
 
     @Override
@@ -339,6 +381,14 @@ public class ReservationServiceImpl implements ReservationService {
         }
         
         FlightResponse flight = scheduleClient.getFlight(reservation.getFlightId());
+        if (flight.getStatus() == FlightStatus.CANCELLED) {
+            // A booking that committed after the flight's cancellation event was handled (or one whose event has
+            // not arrived yet) ends as that event ends the others: every add-on refunded, and no seat to give back
+            // (the schedule service released every claim on the flight when it cancelled it). Doing the event's
+            // work for the whole flight is safe: repeating it changes nothing.
+            flightCancellations.cancelAllOnFlight(reservation.getFlightId());
+            return;
+        }
         if (flight.getStatus() != FlightStatus.SCHEDULED && flight.getStatus() != FlightStatus.DELAYED) {
             throw new SkylineException("Cannot cancel reservation for a flight that has departed or is boarding", HttpStatus.BAD_REQUEST);
         }
@@ -360,27 +410,34 @@ public class ReservationServiceImpl implements ReservationService {
         releaseSeatAfterCommit(reservation.getFlightId(), reservation.getSeatClaimId());
     }
 
+    /** {@code flight} when the caller has it; otherwise it is read from the schedule service. */
     private ReservationResponse enrichReservationResponse(Reservation reservation, FlightResponse flight) {
         List<AncillaryLineResponse> lines = reservation.getId() == null ? List.of()
                 : ancillaryRepository.findByReservation_IdOrderByCreatedAtAsc(reservation.getId()).stream()
                         .map(AncillaryLineResponse::of).toList();
-        return enrichReservationResponse(reservation, flight, lines);
+        return enrichReservationResponse(reservation, flight != null ? flight : findFlight(reservation.getFlightId()),
+                lines);
     }
 
+    /** {@code flight} as given: null when it couldn't be read (the reservation is still shown, without it). */
     private ReservationResponse enrichReservationResponse(Reservation reservation, FlightResponse flight,
             List<AncillaryLineResponse> lines) {
         ReservationResponse response = reservationMapper.toResponse(reservation);
         response.setCurrency(pricing.currency());
         response.setAncillaries(lines);
-        if (flight == null) {
-            try {
-                flight = scheduleClient.getFlight(reservation.getFlightId());
-            } catch (Exception e) {
-                // Log error
-            }
-        }
         response.setFlight(flight);
         return response;
+    }
+
+    /** The flight from the schedule service, or null (logged) when it can't be read right now. */
+    private FlightResponse findFlight(UUID flightId) {
+        try {
+            return scheduleClient.getFlight(flightId);
+        } catch (RuntimeException e) {
+            log.warn("FLIGHT_UNAVAILABLE flightId={}: reservation shown without its flight ({})", flightId,
+                    e.toString());
+            return null;
+        }
     }
 
     private Reservation getReservationEntity(UUID id) {
@@ -470,13 +527,18 @@ public class ReservationServiceImpl implements ReservationService {
 
     /** By claim when there is one; bookings made before claims existed give the seat back with an increment. */
     private void releaseSeat(UUID flightId, UUID claimId, String reason) {
-        release(flightId, claimId, reason, () -> {
-            if (claimId != null) {
-                scheduleClient.releaseSeat(flightId, claimId);
-            } else {
-                scheduleClient.incrementSeat(flightId);
-            }
-        });
+        if (claimId != null) {
+            release(flightId, List.of(claimId), reason, () -> scheduleClient.releaseSeat(flightId, claimId));
+            return;
+        }
+        try {
+            scheduleClient.incrementSeat(flightId);
+        } catch (Exception ex) {
+            // Not retried: an increment whose response was lost may have landed, and repeating it would add a seat
+            // that doesn't exist. Logged with a stable marker so the seat count can be reconciled.
+            log.error("SEAT_RELEASE_FAILED flightId={} claims=none reason={}: seat inventory needs reconciliation",
+                    flightId, reason, ex);
+        }
     }
 
     private void releaseSeats(UUID flightId, List<UUID> claimIds, String reason) {
@@ -484,14 +546,29 @@ public class ReservationServiceImpl implements ReservationService {
                 () -> scheduleClient.releaseSeats(flightId, new ScheduleClient.SeatClaims(claimIds)));
     }
 
-    private void release(UUID flightId, Object claims, String reason, Runnable call) {
+    /**
+     * Runs after the transaction finished, so there is nothing left to roll back. A release that fails is queued
+     * and retried until it goes through (see {@link SeatReleaseRetrier}); releasing a claim again is safe.
+     */
+    private void release(UUID flightId, List<UUID> claimIds, String reason, Runnable call) {
         try {
             call.run();
         } catch (Exception ex) {
-            // Runs after the transaction finished, so there is nothing left to roll back. Log loudly with a
-            // stable marker so the seat count can be reconciled; releasing a claim again is safe.
-            log.error("SEAT_RELEASE_FAILED flightId={} claims={} reason={}: seat inventory needs reconciliation",
-                    flightId, claims, reason, ex);
+            if (SeatReleaseRetrier.nothingToRelease(ex)) {
+                log.warn("Seat release flightId={} claims={} reason={} answered {}: nothing to give back", flightId,
+                        claimIds, reason, ex.getMessage());
+                return;
+            }
+            try {
+                seatReleases.enqueue(flightId, claimIds, ex);
+                log.warn("SEAT_RELEASE_QUEUED flightId={} claims={} reason={}: retried later ({})", flightId,
+                        claimIds, reason, ex.toString());
+            } catch (RuntimeException queueFailed) {
+                // The database is out too: log loudly with a stable marker so the seat count can be reconciled.
+                ex.addSuppressed(queueFailed);
+                log.error("SEAT_RELEASE_FAILED flightId={} claims={} reason={}: seat inventory needs reconciliation",
+                        flightId, claimIds, reason, ex);
+            }
         }
     }
 

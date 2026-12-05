@@ -1,0 +1,4 @@
+# TEST ONLY: the public half of TestJwtKeys (skyline-common's test-jar), for the services' test profiles to
+# import with spring.config.import. Never configure it anywhere real: its private key is in this repository.
+jwt:
+  public-key: "-----BEGIN PUBLIC KEY-----MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2pB+aSgT6PEqpXL69uGIAo3DTn3XA2kjYcF3sztnrazDA/W+JjxnPCJ3J5y9LEUU9B5uQOJhFVvJe8bNj3Ig6U9wPZpwkPVRz07HRhojm2Ej8FOa1mHCXuqyAjdUngVew35CChx219b5yuf9fwOgx0VmXTC99dOWUgdhtbb/+3bvq6ntcyT2itau6OVqkdAkLCN7/PXhAjG1U60x3ruJH1z38J8Hc5hc3+tn2QIkxXVTz8iFNNpuaSyPA99P8VZ2K8AZvka0GODfzn7fkVCyswD5zcpi5uz71tTLHUXF6LmituRPDARG9YaGBHM2KkLVTN6TKaZS9/hRohl59aXkgQIDAQAB-----END PUBLIC KEY-----"

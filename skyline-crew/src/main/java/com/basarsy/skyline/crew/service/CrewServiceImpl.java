@@ -17,6 +17,7 @@ import com.basarsy.skyline.crew.repository.CrewMemberRepository;
 import com.basarsy.skyline.crew.repository.CrewMemberSpecifications;
 import com.basarsy.skyline.crew.repository.FlightCrewRepository;
 import com.basarsy.skyline.crew.client.dto.FlightStatus;
+import java.time.LocalDate;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -51,7 +52,9 @@ public class CrewServiceImpl implements CrewService {
     public CrewMemberResponse addCrewMember(CrewMemberRequest request) {
         // The unique indexes still guard against a concurrent duplicate (409 from the global handler);
         // these checks just name the conflict.
-        if (crewMemberRepository.existsByEmployeeNumberIgnoreCase(request.employeeNumber())) {
+        // Trimmed first: " E100" would otherwise pass both the check and the LOWER() index as a different value.
+        String employeeNumber = request.employeeNumber().trim();
+        if (crewMemberRepository.existsByEmployeeNumberIgnoreCase(employeeNumber)) {
             throw new SkylineException("Employee number already exists", HttpStatus.CONFLICT);
         }
         if (crewMemberRepository.existsByUserId(request.userId())) {
@@ -60,6 +63,7 @@ public class CrewServiceImpl implements CrewService {
 
         CrewMember crewMember = crewMapper.toEntity(request);
         crewMember.setUserId(request.userId());
+        crewMember.setEmployeeNumber(employeeNumber);
 
         CrewMember saved = crewMemberRepository.save(crewMember);
         return crewMapper.toResponse(saved);
@@ -111,18 +115,10 @@ public class CrewServiceImpl implements CrewService {
         // (cancelled and arrived flights no longer occupy them; delayed ones count at their expected times).
         // Under the member's lock: a concurrent assignment of the same person waits for this one to commit.
         crewLock.lock(crewMember.getId());
-        List<UUID> otherFlights = flightCrewRepository.findByCrewMemberId(crewMember.getId()).stream()
-                .map(FlightCrew::getFlightId)
-                .filter(other -> !other.equals(flightId))
-                .toList();
-        // In batches, so a long career doesn't make one request (and one IN list) grow without bound.
-        for (int from = 0; from < otherFlights.size(); from += OVERLAP_BATCH) {
-            List<UUID> batch = otherFlights.subList(from, Math.min(from + OVERLAP_BATCH, otherFlights.size()));
-            List<String> overlapping = scheduleClient.overlapping(new ScheduleClient.Overlap(flightId, batch));
-            if (!overlapping.isEmpty()) {
-                throw new SkylineException("Crew member already flies " + String.join(", ", overlapping)
-                        + " at that time", HttpStatus.CONFLICT);
-            }
+        List<String> overlapping = overlappingFlights(crewMember, flightId);
+        if (!overlapping.isEmpty()) {
+            throw new SkylineException("Crew member already flies " + String.join(", ", overlapping)
+                    + " at that time", HttpStatus.CONFLICT);
         }
 
         FlightCrew flightCrew = new FlightCrew();
@@ -170,5 +166,51 @@ public class CrewServiceImpl implements CrewService {
         if (!hasCaptain || !hasFirstOfficer) {
             throw new SkylineException("Flight must have at least one CAPTAIN and one FIRST_OFFICER to proceed", HttpStatus.BAD_REQUEST);
         }
+
+        // Assignment checked license and overlaps against the flight as it was then. Flights move and get delayed
+        // after that (and are allowed to), so before boarding and departure the crew is checked again against
+        // where every flight is now: this one and the member's others at their expected times.
+        FlightResponse flight = scheduleClient.getFlight(flightId);
+        LocalDate departureDate = (flight.getEstimatedDepartureTime() != null
+                ? flight.getEstimatedDepartureTime() : flight.getDepartureTime()).toLocalDate();
+        for (FlightCrew assignment : crew) {
+            CrewMember member = assignment.getCrewMember();
+            if (member.getLicenseExpiryDate().isBefore(departureDate)) {
+                throw new SkylineException(describe(member) + "'s license expires on " + member.getLicenseExpiryDate()
+                        + ", before " + flight.getFlightNumber() + " departs on " + departureDate,
+                        HttpStatus.BAD_REQUEST);
+            }
+            List<String> overlapping = overlappingFlights(member, flightId);
+            if (!overlapping.isEmpty()) {
+                throw new SkylineException(describe(member) + " also flies " + String.join(", ", overlapping)
+                        + " at that time", HttpStatus.CONFLICT);
+            }
+        }
+    }
+
+    /**
+     * Flight numbers of the member's other flights that occupy them while {@code flightId} flies, as the schedule
+     * service works it out (cancelled and arrived flights no longer count; delayed ones count at their expected
+     * times). Empty when there are none.
+     */
+    private List<String> overlappingFlights(CrewMember member, UUID flightId) {
+        List<UUID> otherFlights = flightCrewRepository.findByCrewMemberId(member.getId()).stream()
+                .map(FlightCrew::getFlightId)
+                .filter(other -> !other.equals(flightId))
+                .toList();
+        // In batches, so a long career doesn't make one request (and one IN list) grow without bound.
+        for (int from = 0; from < otherFlights.size(); from += OVERLAP_BATCH) {
+            List<UUID> batch = otherFlights.subList(from, Math.min(from + OVERLAP_BATCH, otherFlights.size()));
+            List<String> overlapping = scheduleClient.overlapping(new ScheduleClient.Overlap(flightId, batch));
+            if (!overlapping.isEmpty()) {
+                return overlapping;
+            }
+        }
+        return List.of();
+    }
+
+    /** "Ada Lovelace (E100)": names the crew member in an error ops can act on. */
+    private static String describe(CrewMember member) {
+        return member.getFirstName() + " " + member.getLastName() + " (" + member.getEmployeeNumber() + ")";
     }
 }

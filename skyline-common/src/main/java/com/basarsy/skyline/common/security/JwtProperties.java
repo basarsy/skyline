@@ -1,24 +1,35 @@
 package com.basarsy.skyline.common.security;
 
-import java.nio.charset.StandardCharsets;
+import java.security.interfaces.RSAPublicKey;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * JWT settings. The signing secret has no default: anyone who knows it can mint ADMIN tokens, so
- * startup fails if it is missing or shorter than the 256 bits HS256 requires.
+ * The public key every service verifies access tokens with. Only skyline-auth holds the private key, so a
+ * compromised service can read tokens but not mint them. No default: startup fails if the key is missing, is not
+ * an RSA public key, or is shorter than 2048 bits.
+ *
+ * @param publicKey X.509 SubjectPublicKeyInfo PEM ({@code BEGIN PUBLIC KEY})
  */
 @ConfigurationProperties(prefix = "jwt")
-public record JwtProperties(String secret, long accessTokenExpiryMs, long refreshTokenExpiryMs) {
-
-    static final int MIN_SECRET_BYTES = 32;
+public record JwtProperties(String publicKey) {
 
     public JwtProperties {
-        if (secret == null || secret.isBlank()) {
+        if (publicKey == null || publicKey.isBlank()) {
             throw new IllegalStateException(
-                    "jwt.secret is not set. Provide it via the JWT_SECRET environment variable.");
+                    "jwt.public-key is not set. Provide it via the JWT_PUBLIC_KEY environment variable.");
         }
-        if (secret.getBytes(StandardCharsets.UTF_8).length < MIN_SECRET_BYTES) {
-            throw new IllegalStateException("jwt.secret must be at least " + MIN_SECRET_BYTES + " bytes long.");
+        verificationKey(publicKey);
+    }
+
+    public RSAPublicKey verificationKey() {
+        return verificationKey(publicKey);
+    }
+
+    private static RSAPublicKey verificationKey(String pem) {
+        try {
+            return PemKeys.rsaPublicKey(pem);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalStateException("jwt.public-key (JWT_PUBLIC_KEY) is invalid: " + ex.getMessage(), ex);
         }
     }
 }

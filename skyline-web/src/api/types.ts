@@ -44,6 +44,8 @@ export interface AuthResponse {
   tokenType: 'Bearer'
   /** Seconds. */
   expiresIn: number
+  /** Login only: this browser's device token for the account, to send with its next login (it replaces the last). */
+  deviceToken?: string
 }
 
 export interface AirportResponse {
@@ -329,6 +331,8 @@ export interface RegisterRequest {
 export interface LoginRequest {
   email: string
   password: string
+  /** The device token the last login to this account returned to this browser: skips the login delay. */
+  deviceToken?: string
 }
 export interface PassengerRequest {
   firstName: string
@@ -349,7 +353,7 @@ export interface GroupReservationRequest {
   legs: { flightId: UUID; cabinClass: CabinClass; fareType: FareType }[]
   seats?: { passengerIndex: number; flightId: UUID; seatNumber: string }[]
   extras?: { passengerIndex: number; flightId: UUID; productCode: string; quantity: number }[]
-  /** Where the confirmation and flight changes are sent; the account's email when omitted. */
+  /** Where the confirmation and flight changes are sent: honoured for staff only; a passenger's booking always goes to the account's email. */
   contactEmail?: string
 }
 /** An entry of the in-app inbox (skyline-notification). */

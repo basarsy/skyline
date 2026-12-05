@@ -228,10 +228,12 @@ export function fakeJwt(claims: {
   expInSeconds?: number
 }) {
   const now = Math.floor(Date.now() / 1000)
-  const header = base64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+  const header = base64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
   const payload = base64Url(
     JSON.stringify({
       sub: claims.sub,
+      iss: 'skyline-auth',
+      aud: ['skyline'],
       userId: claims.userId,
       roles: claims.roles,
       type: claims.type ?? 'access',

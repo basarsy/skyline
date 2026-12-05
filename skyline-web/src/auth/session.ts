@@ -14,6 +14,7 @@ import {
   setTokens,
   setUser,
 } from './auth-store'
+import { readDeviceToken, saveDeviceToken } from './device-token'
 
 // However the session ended, nothing of that user's stays behind: cached responses and the booking prefill.
 onSessionEnded(() => {
@@ -49,7 +50,11 @@ export function bootstrapSession(): Promise<void> {
 }
 
 export async function login(credentials: LoginRequest): Promise<UserResponse | null> {
-  const auth = await authApi.login({ email: credentials.email.trim(), password: credentials.password })
+  const email = credentials.email.trim()
+  const deviceToken = readDeviceToken(email) ?? undefined
+  const auth = await authApi.login({ email, password: credentials.password, deviceToken })
+  // The server replaces the device token on every login: the one sent is no longer valid.
+  if (auth.deviceToken) saveDeviceToken(email, auth.deviceToken)
   // A different account may have been logged in in this tab: drop its cached data.
   queryClient.clear()
   setTokens(auth)
@@ -81,9 +86,13 @@ export function homeFor(role: UserResponse['role'] | undefined) {
   return role === 'STAFF' || role === 'ADMIN' ? '/ops/flights' : '/trips'
 }
 
-/** Only same-app paths are honoured as a post-login destination (no open redirects). */
+/**
+ * Only same-app paths are honoured as a post-login destination (no open redirects). A backslash is refused because
+ * browsers read "/\evil.com" as "//evil.com"; the origin check catches whatever else resolves off-site.
+ */
 export function safeNext(next: string | null | undefined): string | null {
-  if (!next || !next.startsWith('/') || next.startsWith('//')) return null
+  if (!next || !next.startsWith('/') || next.startsWith('//') || next.includes('\\')) return null
+  if (new URL(next, window.location.origin).origin !== window.location.origin) return null
   if (next.startsWith('/login') || next.startsWith('/register')) return null
   return next
 }

@@ -43,9 +43,27 @@ const PASSENGER_FORM_ID = 'passenger-form'
 const MAX_PASSENGERS = 9
 type Step = 0 | 1 | 2 | 3 | 4
 
+/**
+ * The server's rule for names (they are printed in the emails we send): a letter in any script, then letters,
+ * combining marks, spaces, hyphens, apostrophes and periods. No digits or links: a period must be followed by a
+ * space or end the name ("J. R.", "Jr."), so a bare domain such as "evil.com" (which mail clients link) is refused.
+ */
+const NAME_PATTERN = /^\p{L}(?:[\p{L}\p{M} '’-]|\.(?= |$))*$/u
+const NAME_MESSAGE =
+  'Start with a letter; use only letters, spaces, hyphens, apostrophes and periods (each followed by a space or ending the name)'
 const passengerSchema = z.object({
-  firstName: z.string().trim().min(1, 'Enter the first name').max(128, 'Use at most 128 characters'),
-  lastName: z.string().trim().min(1, 'Enter the last name').max(128, 'Use at most 128 characters'),
+  firstName: z
+    .string()
+    .trim()
+    .min(1, 'Enter the first name')
+    .max(128, 'Use at most 128 characters')
+    .regex(NAME_PATTERN, NAME_MESSAGE),
+  lastName: z
+    .string()
+    .trim()
+    .min(1, 'Enter the last name')
+    .max(128, 'Use at most 128 characters')
+    .regex(NAME_PATTERN, NAME_MESSAGE),
   passportNumber: z
     .string()
     .trim()
@@ -60,7 +78,6 @@ const passengerSchema = z.object({
 })
 const formSchema = z.object({
   passengers: z.array(passengerSchema).min(1).max(MAX_PASSENGERS),
-  contactEmail: z.string().trim().min(1, 'Enter an email address').max(254).email('Enter a valid email address'),
 })
 type PassengerValues = z.infer<typeof passengerSchema>
 type FormValues = z.infer<typeof formSchema>
@@ -71,7 +88,6 @@ const FIELD_LABELS: Record<string, string> = {
   passportNumber: 'Passport number',
   dateOfBirth: 'Date of birth',
   nationality: 'Nationality',
-  contactEmail: 'Contact email',
 }
 const EMPTY_PASSENGER: PassengerValues = {
   firstName: '',
@@ -308,7 +324,7 @@ export function Component() {
 
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
-    defaultValues: { passengers: [{ ...EMPTY_PASSENGER, ...prefill }], contactEmail: user?.email ?? '' },
+    defaultValues: { passengers: [{ ...EMPTY_PASSENGER, ...prefill }] },
   })
   const passengers = useFieldArray({ control: form.control, name: 'passengers' })
   const { errors, submitCount } = form.formState
@@ -454,7 +470,6 @@ export function Component() {
         nationality: p.nationality,
       })),
       legs: [{ flightId: flight.id, cabinClass: cabin, fareType: fare }],
-      contactEmail: v.contactEmail.trim(),
       seats: Object.entries(seats).map(([index, seat]) => ({
         passengerIndex: Number(index),
         flightId: flight.id,
@@ -572,22 +587,6 @@ export function Component() {
                       Add a passenger
                     </Button>
                   )}
-                  <FormField
-                    label="Contact email"
-                    description="We’ll send the confirmation and any delay or gate change here."
-                    error={errors.contactEmail?.message}
-                  >
-                    {(control) => (
-                      <Input
-                        {...control}
-                        type="email"
-                        inputMode="email"
-                        autoComplete="email"
-                        className="sm:max-w-md"
-                        {...form.register('contactEmail')}
-                      />
-                    )}
-                  </FormField>
                 </form>
               )}
 
@@ -690,7 +689,7 @@ export function Component() {
                     <FlightTimeline flight={flight} />
                   </div>
                   <p className="text-sm text-muted-foreground">
-                    Updates go to <span className="font-medium text-foreground">{values.contactEmail}</span>
+                    Updates go to <span className="font-medium text-foreground">{user?.email}</span>
                   </p>
                   {passengers.fields.map((field, index) => {
                     const p = values.passengers[index]!
