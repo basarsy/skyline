@@ -51,6 +51,7 @@ export function TripActions({
   const checkin = checkinWindow(reservation)
   const flight = reservation.flight
   const date = flight ? flightTimes(flight).departureDate : ''
+  const flightCancelled = flight?.status === 'CANCELLED'
 
   if (!isAuthenticated) return null
 
@@ -68,7 +69,7 @@ export function TripActions({
           Boarding pass
         </Button>
       )}
-      {reservation.status === 'CONFIRMED' && isCancellable(reservation) && (
+      {reservation.status === 'CONFIRMED' && !flightCancelled && isCancellable(reservation) && (
         <Button size={size} variant="outline" onClick={() => navigate(`/trips/${reservation.id}/extras`)}>
           <Armchair strokeWidth={1.75} aria-hidden />
           Seat and bags
@@ -100,10 +101,17 @@ export function TripActions({
                   on <span className="font-medium text-foreground">{date}</span>, booking{' '}
                   <span className="font-mono font-semibold text-foreground">{reservation.pnr}</span>.
                 </p>
-                <p>
-                  Your seat will be released. Seat and bag fees are refunded on Flex fares (and meals on every fare).
-                  This can’t be undone.
-                </p>
+                {flightCancelled ? (
+                  <p>
+                    The airline cancelled this flight, so every add-on is refunded whatever the fare. This can’t be
+                    undone.
+                  </p>
+                ) : (
+                  <p>
+                    Your seat will be released. Seat and bag fees are refunded on Flex fares (and meals on every fare).
+                    This can’t be undone.
+                  </p>
+                )}
               </>
             }
             confirmLabel="Cancel booking"

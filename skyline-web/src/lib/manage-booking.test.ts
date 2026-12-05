@@ -26,9 +26,10 @@ describe('manageBlocker', () => {
     expect(manageBlocker({ status: 'CONFIRMED', flight: null })).toMatch(/unavailable/)
   })
 
-  it('stops a booking on a cancelled flight', () => {
-    expect(manageBlocker({ status: 'CONFIRMED', flight: { ...flight, status: 'CANCELLED' } })).toMatch(
-      /flight was cancelled/,
-    )
+  it('stops a booking on a cancelled flight and points the passenger to cancelling it for a refund', () => {
+    const blocker = manageBlocker({ status: 'CONFIRMED', flight: { ...flight, status: 'CANCELLED' } })
+    expect(blocker).toMatch(/flight was cancelled/)
+    expect(blocker).toMatch(/cancel (this|the) booking/i)
+    expect(blocker).toMatch(/refund/)
   })
 })

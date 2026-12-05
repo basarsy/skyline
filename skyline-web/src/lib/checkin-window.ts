@@ -50,8 +50,13 @@ export function isCheckinOpen(reservation: Pick<ReservationResponse, 'status' | 
   return checkinWindow(reservation, now).kind === 'open'
 }
 
-/** A booking can be cancelled while it isn't cancelled and its flight is still SCHEDULED or DELAYED. */
+/**
+ * A booking can be cancelled while it isn't cancelled and its flight is still SCHEDULED or DELAYED. A booking
+ * left CONFIRMED on a CANCELLED flight (it committed while the flight was being cancelled) can be cancelled too:
+ * the server then ends it as the airline's cancellation ends the others, refunding every add-on.
+ */
 export function isCancellable(reservation: Pick<ReservationResponse, 'status' | 'flight'>) {
   const status = reservation.flight?.status
+  if (status === 'CANCELLED') return reservation.status === 'CONFIRMED'
   return reservation.status !== 'CANCELLED' && (status === 'SCHEDULED' || status === 'DELAYED')
 }

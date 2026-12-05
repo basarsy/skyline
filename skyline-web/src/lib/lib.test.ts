@@ -138,6 +138,13 @@ describe('check-in window', () => {
     expect(isCancellable(makeReservation({ flight: makeFlight({ status: 'BOARDING' }) }))).toBe(false)
     expect(isCancellable(makeReservation({ status: 'CANCELLED' }))).toBe(false)
   })
+
+  it('allows cancelling a confirmed booking left on a cancelled flight, so its add-ons are refunded', () => {
+    const cancelledFlight = makeFlight({ status: 'CANCELLED' })
+    expect(isCancellable(makeReservation({ flight: cancelledFlight }))).toBe(true)
+    expect(isCancellable(makeReservation({ status: 'CHECKED_IN', flight: cancelledFlight }))).toBe(false)
+    expect(isCancellable(makeReservation({ status: 'CANCELLED', flight: cancelledFlight }))).toBe(false)
+  })
 })
 
 describe('flight status machine', () => {

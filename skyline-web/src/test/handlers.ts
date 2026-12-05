@@ -1332,6 +1332,17 @@ export const handlers = [
     }
     if (reservation.status === 'CANCELLED') return fail(400, 'Reservation is already cancelled')
     const flight = findFlight(reservation.flight?.id ?? '')
+    if (flight?.status === 'CANCELLED') {
+      // A booking left on a flight the airline cancelled ends as that cancellation ends the others: every add-on
+      // refunded whatever the fare, and no seat given back (the cancelled flight already freed them all).
+      reservation.status = 'CANCELLED'
+      reservation.seatNumber = null
+      for (const line of reservation.ancillaries ?? []) {
+        if (line.status === 'ACTIVE') line.status = 'REFUNDED'
+      }
+      recalcTotal(reservation)
+      return ok(null, 'Reservation cancelled successfully')
+    }
     if (flight && flight.status !== 'SCHEDULED' && flight.status !== 'DELAYED')
       return fail(400, 'Cannot cancel a reservation for this flight')
     reservation.status = 'CANCELLED'

@@ -10,6 +10,10 @@ export function manageBlocker(reservation: Pick<ReservationResponse, 'status' | 
     return 'This booking isn’t confirmed yet, so its seat and bags can’t be changed.'
   }
   if (!reservation.flight) return 'Flight details are unavailable right now. Please retry in a moment.'
-  if (reservation.flight.status === 'CANCELLED') return 'This flight was cancelled.'
+  if (reservation.flight.status === 'CANCELLED') {
+    return reservation.status === 'CONFIRMED'
+      ? 'This flight was cancelled. Cancel this booking to get every add-on refunded.'
+      : 'This flight was cancelled.'
+  }
   return null
 }
