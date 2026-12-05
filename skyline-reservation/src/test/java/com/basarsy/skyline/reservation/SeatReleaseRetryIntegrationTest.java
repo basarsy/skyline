@@ -190,6 +190,22 @@ class SeatReleaseRetryIntegrationTest {
     }
 
     @Test
+    void aReleaseTheScheduleServiceRefusesAsABadRequestStaysQueued() {
+        // A 400 means this service sent a request the endpoint refuses (a bug), not that the seat is already free:
+        // dropping it would leak the seat, so it keeps failing visibly until someone looks.
+        retrier.enqueue(flightId, List.of(UUID.randomUUID()), new RuntimeException("Connection refused"));
+        doThrow(new SkylineException("Validation failed", HttpStatus.BAD_REQUEST))
+                .when(scheduleClient).releaseSeats(any(), any());
+        makeDue();
+
+        assertThat(retrier.retryDue()).isZero();
+
+        Pending queued = pending().get(0);
+        assertThat(queued.attempts()).isEqualTo(2);
+        assertThat(queued.lastError()).contains("Validation failed");
+    }
+
+    @Test
     void aReleaseAnotherInstanceIsRetryingIsSkipped() throws Exception {
         retrier.enqueue(flightId, List.of(UUID.randomUUID()), new RuntimeException("Connection refused"));
         makeDue();

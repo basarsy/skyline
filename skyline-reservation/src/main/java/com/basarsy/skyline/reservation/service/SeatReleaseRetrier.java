@@ -34,9 +34,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class SeatReleaseRetrier {
 
-    /** Definite answers that retrying won't change: the flight is gone, or the claims hold nothing to give back. */
+    /**
+     * Definite answers that retrying won't change: the flight is gone, or the claims hold nothing to give back. A 400
+     * is not one of them: it means this service sent a request the endpoint refuses (a bug), and treating it as done
+     * would leak the seat silently, so it stays queued and ends up logged with the SEAT_RELEASE_FAILING marker.
+     */
     private static final Set<HttpStatus> NOTHING_TO_RELEASE =
-            Set.of(HttpStatus.BAD_REQUEST, HttpStatus.NOT_FOUND, HttpStatus.CONFLICT, HttpStatus.GONE);
+            Set.of(HttpStatus.NOT_FOUND, HttpStatus.CONFLICT, HttpStatus.GONE);
 
     private final PendingSeatReleaseRepository pending;
     private final ScheduleClient scheduleClient;
