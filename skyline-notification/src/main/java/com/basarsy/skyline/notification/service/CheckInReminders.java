@@ -42,9 +42,17 @@ public class CheckInReminders {
      */
     public int send() {
         Integer reminded = transactions.execute(status -> {
-            List<Recipient> due = recipients.claimDueReminders(LocalDateTime.now(clock), OPENS_BEFORE, CLOSES_BEFORE,
-                    BATCH);
-            for (List<Recipient> booking : FlightChangeHandler.groupBy(due, r -> r.bookingId() + ":" + r.flightId())) {
+            List<Recipient> claimed = recipients.claimDueReminders(LocalDateTime.now(clock), OPENS_BEFORE,
+                    CLOSES_BEFORE, BATCH);
+            List<List<Recipient>> bookings = FlightChangeHandler.groupBy(claimed,
+                    r -> r.bookingId() + ":" + r.flightId());
+            // A full batch may have cut its last booking short: it waits for the next run, whole (one reminder
+            // per booking, whose key would drop the rest of it). A booking has far fewer than BATCH on a flight.
+            if (claimed.size() == BATCH && bookings.size() > 1) {
+                bookings = bookings.subList(0, bookings.size() - 1);
+            }
+            List<Recipient> due = bookings.stream().flatMap(List::stream).toList();
+            for (List<Recipient> booking : bookings) {
                 Recipient first = booking.get(0);
                 Message message = Messages.checkInOpen(booking, "/checkin/" + first.pnr());
                 // The departure is part of the key: a reminder re-armed by a reschedule is a new message.

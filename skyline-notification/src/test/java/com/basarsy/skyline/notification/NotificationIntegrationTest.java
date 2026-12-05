@@ -490,6 +490,36 @@ class NotificationIntegrationTest {
         return new CheckInReminders(recipients, inbox, clock, transactions).send();
     }
 
+    @Test
+    void aBookingIsNeverSplitAcrossReminderBatchesOnABigFlight() {
+        // 67 bookings of 3 on one flight: 201 reservations due at once, one more than a batch.
+        for (int b = 0; b < 67; b++) {
+            bookingEvents.handle(booked(UUID.randomUUID(), "booking" + b + "@example.com",
+                    passenger(b, "Ada"), passenger(b, "Alan"), passenger(b, "Grace")));
+        }
+        clearMessages();
+
+        int reminded = 0;
+        for (int run = 0; run < 3; run++) {
+            reminded += remind(DEPARTURE.minusHours(47));
+        }
+
+        assertThat(reminded).isEqualTo(201);
+        List<Map<String, Object>> emails = jdbc.queryForList("SELECT recipient, body FROM email_outbox");
+        assertThat(emails).hasSize(67).allSatisfy(email -> {
+            String booking = ((String) email.get("recipient")).replace("@example.com", "").replace("booking", "");
+            assertThat((String) email.get("body"))
+                    .contains("Ada " + booking + " Lovelace", "Alan " + booking + " Lovelace",
+                            "Grace " + booking + " Lovelace");
+        });
+    }
+
+    BookingEvent.Item passenger(int booking, String firstName) {
+        return new BookingEvent.Item(UUID.randomUUID(), "B%03d%s".formatted(booking, firstName.charAt(0)),
+                firstName + " " + booking + " Lovelace", flightId, "SK100", "IST", "LHR", "Europe/Istanbul",
+                DEPARTURE);
+    }
+
     void clearMessages() {
         jdbc.update("DELETE FROM notifications");
         jdbc.update("DELETE FROM email_outbox");

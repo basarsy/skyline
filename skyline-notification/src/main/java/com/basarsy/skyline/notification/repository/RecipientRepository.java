@@ -77,8 +77,10 @@ public class RecipientRepository {
     }
 
     /**
-     * Locks up to {@code limit} active bookings whose check-in window ({@code opensBefore} → {@code closesBefore}
-     * before departure) is open at {@code now} and that were not reminded yet, until the transaction ends.
+     * Locks up to {@code limit} active reservations whose check-in window ({@code opensBefore} → {@code closesBefore}
+     * before departure) is open at {@code now} and that were not reminded yet, until the transaction ends. A
+     * booking's reservations on a flight come one after another (ordered by booking and flight after the
+     * departure), so only the last booking of a full batch can be cut short.
      */
     public List<Recipient> claimDueReminders(LocalDateTime now, java.time.Duration opensBefore,
             java.time.Duration closesBefore, int limit) {
@@ -86,7 +88,7 @@ public class RecipientRepository {
                 SELECT * FROM booking_recipients
                 WHERE active AND check_in_reminded_at IS NULL
                   AND departure_time <= ? AND departure_time > ?
-                ORDER BY departure_time
+                ORDER BY departure_time, booking_id, flight_id
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED""",
                 RecipientRepository::map, timestamp(now.plus(opensBefore)), timestamp(now.plus(closesBefore)), limit);
