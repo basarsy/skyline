@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
@@ -71,6 +72,7 @@ public class ReservationServiceImpl implements ReservationService {
     private static final java.util.Set<String> PRIVILEGED_ROLES = java.util.Set.of("ROLE_STAFF", "ROLE_ADMIN", "ROLE_SERVICE");
     /** The schedule service's rule (it refuses the seat too): sales close an hour before the scheduled departure. */
     static final Duration SALES_CLOSE_BEFORE = Duration.ofHours(1);
+    static final int MY_TRIPS_MAX_PAGE_SIZE = 50;
 
     private final ReservationRepository reservationRepository;
     private final PassengerRepository passengerRepository;
@@ -317,7 +319,11 @@ public class ReservationServiceImpl implements ReservationService {
     @Transactional(readOnly = true)
     public Page<ReservationResponse> getMyReservations(Pageable pageable) {
         // A user with no bookings yet gets an empty page, not a 404.
-        Page<Reservation> page = reservationRepository.findByPassenger_UserId(getCurrentUserId(), pageable);
+        Page<Reservation> page = reservationRepository.findByPassenger_UserId(getCurrentUserId(), capped(pageable));
+        // Each flight of the page read once (a round trip's passengers share theirs), not once per reservation.
+        Map<UUID, FlightResponse> flights = new HashMap<>();
+        page.getContent().stream().map(Reservation::getFlightId).distinct()
+                .forEach(flightId -> flights.put(flightId, findFlight(flightId)));
         // Every add-on line of the page in one query, not one per reservation.
         Map<UUID, List<AncillaryLineResponse>> lines = page.isEmpty() ? Map.of()
                 : ancillaryRepository.findByReservation_IdInOrderByCreatedAtAsc(
@@ -325,7 +331,20 @@ public class ReservationServiceImpl implements ReservationService {
                         .stream()
                         .collect(Collectors.groupingBy(line -> line.getReservation().getId(),
                                 Collectors.mapping(AncillaryLineResponse::of, Collectors.toList())));
-        return page.map(r -> enrichReservationResponse(r, null, lines.getOrDefault(r.getId(), List.of())));
+        return page.map(r -> enrichReservationResponse(r, flights.get(r.getFlightId()),
+                lines.getOrDefault(r.getId(), List.of())));
+    }
+
+    /**
+     * At most {@link #MY_TRIPS_MAX_PAGE_SIZE} trips a page (the web app asks for that many): each distinct flight
+     * on a page is a call to the schedule service, so a client can't ask for thousands at once.
+     */
+    private static Pageable capped(Pageable pageable) {
+        if (pageable.isUnpaged()) {
+            return PageRequest.of(0, MY_TRIPS_MAX_PAGE_SIZE, pageable.getSort());
+        }
+        return pageable.getPageSize() <= MY_TRIPS_MAX_PAGE_SIZE ? pageable
+                : PageRequest.of(pageable.getPageNumber(), MY_TRIPS_MAX_PAGE_SIZE, pageable.getSort());
     }
 
     @Override
@@ -360,27 +379,34 @@ public class ReservationServiceImpl implements ReservationService {
         releaseSeatAfterCommit(reservation.getFlightId(), reservation.getSeatClaimId());
     }
 
+    /** {@code flight} when the caller has it; otherwise it is read from the schedule service. */
     private ReservationResponse enrichReservationResponse(Reservation reservation, FlightResponse flight) {
         List<AncillaryLineResponse> lines = reservation.getId() == null ? List.of()
                 : ancillaryRepository.findByReservation_IdOrderByCreatedAtAsc(reservation.getId()).stream()
                         .map(AncillaryLineResponse::of).toList();
-        return enrichReservationResponse(reservation, flight, lines);
+        return enrichReservationResponse(reservation, flight != null ? flight : findFlight(reservation.getFlightId()),
+                lines);
     }
 
+    /** {@code flight} as given: null when it couldn't be read (the reservation is still shown, without it). */
     private ReservationResponse enrichReservationResponse(Reservation reservation, FlightResponse flight,
             List<AncillaryLineResponse> lines) {
         ReservationResponse response = reservationMapper.toResponse(reservation);
         response.setCurrency(pricing.currency());
         response.setAncillaries(lines);
-        if (flight == null) {
-            try {
-                flight = scheduleClient.getFlight(reservation.getFlightId());
-            } catch (Exception e) {
-                // Log error
-            }
-        }
         response.setFlight(flight);
         return response;
+    }
+
+    /** The flight from the schedule service, or null (logged) when it can't be read right now. */
+    private FlightResponse findFlight(UUID flightId) {
+        try {
+            return scheduleClient.getFlight(flightId);
+        } catch (RuntimeException e) {
+            log.warn("FLIGHT_UNAVAILABLE flightId={}: reservation shown without its flight ({})", flightId,
+                    e.toString());
+            return null;
+        }
     }
 
     private Reservation getReservationEntity(UUID id) {

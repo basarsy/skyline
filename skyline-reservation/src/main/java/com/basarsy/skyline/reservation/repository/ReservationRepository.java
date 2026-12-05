@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -21,6 +22,8 @@ public interface ReservationRepository extends JpaRepository<Reservation, UUID> 
     @Query("SELECT r.seatNumber FROM Reservation r WHERE r.flightId = :flightId AND r.seatNumber IS NOT NULL")
     java.util.Set<String> findAssignedSeats(@Param("flightId") UUID flightId);
 
+    /** With each reservation's passenger in the same query (the response shows it), not one query per row. */
+    @EntityGraph(attributePaths = "passenger")
     Page<Reservation> findByPassenger_UserId(UUID userId, Pageable pageable);
 
     /** Bookings in a cabin that still need a seat on board (everything but cancelled). */

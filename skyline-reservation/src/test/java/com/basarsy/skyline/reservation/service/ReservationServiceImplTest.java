@@ -369,6 +369,56 @@ class ReservationServiceImplTest {
     }
 
     @Test
+    void myTripsFetchEachFlightOnceHoweverManyReservationsAreOnIt() {
+        Reservation ada = existingReservation();
+        Reservation alan = existingReservation();
+        Reservation returnLeg = existingReservation();
+        UUID returnFlight = UUID.randomUUID();
+        returnLeg.setFlightId(returnFlight);
+        when(reservationRepository.findByPassenger_UserId(org.mockito.ArgumentMatchers.eq(USER_ID), any()))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(ada, alan, returnLeg)));
+        when(reservationMapper.toResponse(any()))
+                .thenAnswer(inv -> new com.basarsy.skyline.reservation.dto.ReservationResponse());
+
+        var trips = service.getMyReservations(org.springframework.data.domain.PageRequest.of(0, 50));
+
+        assertThat(trips.getContent()).hasSize(3);
+        assertThat(trips.getContent().get(1).getFlight().getId()).isEqualTo(FLIGHT_ID);
+        verify(scheduleClient, org.mockito.Mockito.times(1)).getFlight(FLIGHT_ID);
+        verify(scheduleClient, org.mockito.Mockito.times(1)).getFlight(returnFlight);
+    }
+
+    @Test
+    void myTripsAreReadFiftyAtMostPerPage() {
+        when(reservationRepository.findByPassenger_UserId(org.mockito.ArgumentMatchers.eq(USER_ID), any()))
+                .thenReturn(org.springframework.data.domain.Page.empty());
+
+        service.getMyReservations(org.springframework.data.domain.PageRequest.of(3, 2000,
+                org.springframework.data.domain.Sort.by("bookedAt").descending()));
+
+        var pageable = org.mockito.ArgumentCaptor.forClass(org.springframework.data.domain.Pageable.class);
+        verify(reservationRepository).findByPassenger_UserId(org.mockito.ArgumentMatchers.eq(USER_ID),
+                pageable.capture());
+        assertThat(pageable.getValue().getPageSize()).isEqualTo(50);
+        assertThat(pageable.getValue().getPageNumber()).isEqualTo(3);
+        assertThat(pageable.getValue().getSort()).isEqualTo(
+                org.springframework.data.domain.Sort.by("bookedAt").descending());
+    }
+
+    @Test
+    void aTripWhoseFlightCannotBeReadIsStillListedWithoutIt() {
+        when(reservationRepository.findByPassenger_UserId(org.mockito.ArgumentMatchers.eq(USER_ID), any()))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(existingReservation())));
+        when(reservationMapper.toResponse(any()))
+                .thenAnswer(inv -> new com.basarsy.skyline.reservation.dto.ReservationResponse());
+        when(scheduleClient.getFlight(FLIGHT_ID)).thenThrow(new RuntimeException("Read timed out"));
+
+        var trips = service.getMyReservations(org.springframework.data.domain.PageRequest.of(0, 50));
+
+        assertThat(trips.getContent()).singleElement().satisfies(trip -> assertThat(trip.getFlight()).isNull());
+    }
+
+    @Test
     void anAnonymousCallerIsUnauthenticated() {
         SecurityContextHolder.getContext().setAuthentication(new org.springframework.security.authentication
                 .AnonymousAuthenticationToken("key", "anonymousUser", List.of(new SimpleGrantedAuthority("ROLE_ANONYMOUS"))));
