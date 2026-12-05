@@ -811,10 +811,21 @@ export const handlers = [
         409,
         `${booked} passenger(s) are booked on this flight: it can move only to another ${currentType.manufacturer} ${currentType.model}, so their seats and cabins stay the same`,
       )
-    const busy = aircraftConflict(plane, flight.id, String(body.departureTime), String(body.arrivalTime))
-    if (busy) return busy
     // New times are the plan now: like the server, a reschedule lifts the delay.
     const rescheduled = body.departureTime !== flight.departureTime || body.arrivalTime !== flight.arrivalTime
+    // Like the server: checked only when the flight takes a new slot, so another flight's delay into this one's
+    // slot doesn't block a price or number edit. A kept delay is checked at its expected times.
+    if (rescheduled || plane.id !== flight.aircraft?.id) {
+      const busy = rescheduled
+        ? aircraftConflict(plane, flight.id, String(body.departureTime), String(body.arrivalTime))
+        : aircraftConflict(
+            plane,
+            flight.id,
+            flight.estimatedDepartureTime ?? flight.departureTime,
+            flight.estimatedArrivalTime ?? flight.arrivalTime,
+          )
+      if (busy) return busy
+    }
     const previousNumber = flight.flightNumber
     const changed =
       rescheduled ||

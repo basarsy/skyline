@@ -45,7 +45,10 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -480,26 +483,102 @@ class FlightServiceImplTest {
     void anUpdateIsCheckedAgainstTheAircraftsOtherFlightsOnly() {
         Flight flight = flight(FlightStatus.SCHEDULED);
         when(repository.findById(flight.getId())).thenReturn(Optional.of(flight));
+        LocalDateTime later = flight.getDepartureTime().plusHours(1);
 
-        service.updateFlight(flight.getId(), request(AIRCRAFT_ID));
+        service.updateFlight(flight.getId(), new FlightRequest("SK100", ROUTE_ID, AIRCRAFT_ID, later,
+                later.plusHours(4), flight.getBasePrice()));
 
         verify(repository).aircraftConflicts(eq(AIRCRAFT_ID), eq(flight.getId()), any(), any());
     }
 
     @Test
-    void aDelayedFlightKeptDelayedIsCheckedAtItsExpectedTimes() {
+    void aDelayedFlightMovedToAnotherAircraftIsCheckedAtItsExpectedTimes() {
+        Flight flight = delayed(LocalDateTime.of(2030, 6, 1, 11, 0)); // 09:00 → 13:00, now 11:00 → 15:00
+        when(repository.findById(flight.getId())).thenReturn(Optional.of(flight));
+        UUID other = UUID.randomUUID();
+        when(fleetClient.getAircraft(other)).thenReturn(aircraft(other, AircraftStatus.ACTIVE));
+
+        service.updateFlight(flight.getId(), new FlightRequest(flight.getFlightNumber(), ROUTE_ID, other,
+                flight.getDepartureTime(), flight.getArrivalTime(), flight.getBasePrice())); // the delay stays
+
+        verify(repository).aircraftConflicts(eq(other), eq(flight.getId()),
+                eq(LocalDateTime.of(2030, 6, 1, 10, 30)), eq(LocalDateTime.of(2030, 6, 1, 15, 30)));
+    }
+
+    @Test
+    void aPriceOnlyEditSucceedsWhenAnotherFlightsDelayRunsIntoItsSlot() {
         Flight flight = flight(FlightStatus.SCHEDULED);
         when(repository.findById(flight.getId())).thenReturn(Optional.of(flight));
-        FlightRequest same = new FlightRequest(flight.getFlightNumber(), ROUTE_ID, AIRCRAFT_ID,
-                flight.getDepartureTime(), flight.getArrivalTime(), new BigDecimal("150.00"));
-        flight.setStatus(FlightStatus.DELAYED);
-        flight.setEstimatedDepartureTime(flight.getDepartureTime().plusHours(2));
+        // SK300, earlier on the same aircraft, was delayed into this flight's slot.
+        when(repository.aircraftConflicts(any(), any(), any(), any())).thenReturn(List.of("SK300"));
 
-        service.updateFlight(flight.getId(), same); // only the price changes: the delay stays
+        var response = service.updateFlight(flight.getId(), new FlightRequest("SK101", ROUTE_ID, AIRCRAFT_ID,
+                flight.getDepartureTime(), flight.getArrivalTime(), new BigDecimal("150.00")));
 
-        verify(repository).aircraftConflicts(eq(AIRCRAFT_ID), eq(flight.getId()),
-                eq(flight.getDepartureTime().plusHours(2).minusMinutes(30)),
-                eq(flight.getArrivalTime().plusHours(2).plusMinutes(30)));
+        assertThat(response.getBasePrice()).isEqualByComparingTo("150.00");
+        assertThat(response.getFlightNumber()).isEqualTo("SK101");
+        verify(repository, never()).aircraftConflicts(any(), any(), any(), any());
+    }
+
+    @Test
+    void anEditThatMovesTheTimesIntoAConflictIsStillRefused() {
+        Flight flight = flight(FlightStatus.SCHEDULED);
+        when(repository.findById(flight.getId())).thenReturn(Optional.of(flight));
+        when(repository.aircraftConflicts(any(), any(), any(), any())).thenReturn(List.of("SK300"));
+        LocalDateTime earlier = flight.getDepartureTime().minusHours(1);
+
+        assertThatThrownBy(() -> service.updateFlight(flight.getId(), new FlightRequest("SK100", ROUTE_ID,
+                AIRCRAFT_ID, earlier, earlier.plusHours(4), flight.getBasePrice())))
+                .isInstanceOf(SkylineException.class)
+                .hasMessageStartingWith("Aircraft TC-JFA already flies SK300")
+                .extracting(e -> ((SkylineException) e).getStatus()).isEqualTo(HttpStatus.CONFLICT);
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void anEditThatMovesTheFlightToABusyAircraftIsStillRefused() {
+        Flight flight = flight(FlightStatus.SCHEDULED);
+        when(repository.findById(flight.getId())).thenReturn(Optional.of(flight));
+        UUID other = UUID.randomUUID();
+        when(fleetClient.getAircraft(other)).thenReturn(aircraft(other, AircraftStatus.ACTIVE));
+        when(repository.aircraftConflicts(eq(other), any(), any(), any())).thenReturn(List.of("SK300"));
+
+        assertThatThrownBy(() -> service.updateFlight(flight.getId(), new FlightRequest("SK100", ROUTE_ID, other,
+                flight.getDepartureTime(), flight.getArrivalTime(), flight.getBasePrice())))
+                .isInstanceOf(SkylineException.class)
+                .hasMessageStartingWith("Aircraft TC-JFA already flies SK300");
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aDelayIntoAnotherFlightOnTheAircraftIsAcceptedAndWarnedAboutUnderItsLock(CapturedOutput output) {
+        Flight flight = flight(FlightStatus.SCHEDULED); // 09:00 → 13:00
+        when(repository.findById(flight.getId())).thenReturn(Optional.of(flight));
+        LocalDateTime estimate = LocalDateTime.of(2030, 6, 1, 11, 0); // now 11:00 → 15:00
+        when(repository.aircraftConflicts(AIRCRAFT_ID, flight.getId(), LocalDateTime.of(2030, 6, 1, 10, 30),
+                LocalDateTime.of(2030, 6, 1, 15, 30))).thenReturn(List.of("SK300"));
+
+        var response = service.delayFlight(flight.getId(), estimate);
+
+        assertThat(response.getStatus()).isEqualTo(FlightStatus.DELAYED);
+        assertThat(output).contains("AIRCRAFT_CONFLICT flight=SK100 aircraft=TC-JFA overlaps=SK300");
+        var order = inOrder(aircraftLock, repository);
+        order.verify(aircraftLock).lock(AIRCRAFT_ID);
+        order.verify(repository).aircraftConflicts(any(), any(), any(), any());
+        order.verify(repository).save(flight);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aDelayIntoAFreeSlotWarnsAboutNothing(CapturedOutput output) {
+        Flight flight = flight(FlightStatus.SCHEDULED);
+        when(repository.findById(flight.getId())).thenReturn(Optional.of(flight));
+
+        service.delayFlight(flight.getId(), flight.getDepartureTime().plusHours(1));
+
+        verify(aircraftLock).lock(AIRCRAFT_ID);
+        assertThat(output).doesNotContain("AIRCRAFT_CONFLICT");
     }
 
     @Test

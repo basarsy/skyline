@@ -142,7 +142,8 @@ public class FlightServiceImpl implements FlightService {
         flightMapper.updateEntity(flight, request);
         flight.setRouteId(route.id());
         flight.setAircraftId(aircraft.id());
-        if (before.timesDifferFrom(flight)) {
+        boolean timesChange = before.timesDifferFrom(flight);
+        if (timesChange) {
             // The new times are the plan now: a delay against the old ones no longer applies.
             liftDelay(flight);
         }
@@ -150,9 +151,13 @@ public class FlightServiceImpl implements FlightService {
             // Only a real change makes other open edit forms stale (saving an unchanged form does not).
             flight.setEditVersion(flight.getEditVersion() + 1);
         }
-        // Last before saving: the aircraft's lock is held from here to commit, with no remote call in between
-        // other than the response's enrichment.
-        requireAircraftFree(aircraft, id, effectiveDeparture(flight), effectiveArrival(flight));
+        if (aircraftChanges || timesChange) {
+            // Only when the flight takes a new slot: a delay elsewhere can run another flight into this one's
+            // slot (delays are allowed to, see delayFlight), and that must not block a price or gate edit here.
+            // Last before saving: the aircraft's lock is held from here to commit, with no remote call in between
+            // other than the response's enrichment.
+            requireAircraftFree(aircraft, id, effectiveDeparture(flight), effectiveArrival(flight));
+        }
         flight.setAvailableSeats(availableSeats); // every check passed
 
         return saveAndAnnounce(flight, before);
@@ -181,7 +186,24 @@ public class FlightServiceImpl implements FlightService {
         if (flight.getStatus() != FlightStatus.BOARDING) {
             flight.setStatus(FlightStatus.DELAYED);
         }
+        warnIfAircraftBusy(flight);
         return saveAndAnnounce(flight, before);
+    }
+
+    /**
+     * A delay is a fact, not a plan: it is kept even when it runs into the aircraft's next flight. Ops find such
+     * a clash by its AIRCRAFT_CONFLICT log line. Under the aircraft's lock (as updateFlight takes it), so a
+     * concurrent edit moving another flight onto this aircraft is checked against the delay, or this against it.
+     */
+    private void warnIfAircraftBusy(Flight flight) {
+        aircraftLock.lock(flight.getAircraftId());
+        List<String> conflicts = flightRepository.aircraftConflicts(flight.getAircraftId(), flight.getId(),
+                effectiveDeparture(flight).minus(MIN_TURNAROUND), effectiveArrival(flight).plus(MIN_TURNAROUND));
+        if (!conflicts.isEmpty()) {
+            AircraftResponse aircraft = fetchAircraft(flight.getAircraftId());
+            log.warn("AIRCRAFT_CONFLICT flight={} aircraft={} overlaps={}", flight.getFlightNumber(),
+                    aircraft == null ? flight.getAircraftId() : aircraft.tailNumber(), conflicts.get(0));
+        }
     }
 
     @Override

@@ -240,7 +240,7 @@ FlightCrew (join) ──── Flight
 **`Flight`** — route + aircraft + departure time + seat count + base price
 - Status machine: `SCHEDULED → BOARDING → DEPARTED → ARRIVED`
 - Side paths: `→ CANCELLED`, and `SCHEDULED → DELAYED → SCHEDULED/BOARDING` through the delay endpoint (a delay always has an expected time). Boarding is one-way: a boarding flight that is delayed stays `BOARDING`, so sales never reopen
-- An aircraft flies one flight at a time, with 30 minutes on the ground in between (a delayed flight counts at its expected times); creating or editing a flight that breaks this is refused with `409`
+- An aircraft flies one flight at a time, with 30 minutes on the ground in between (a delayed flight counts at its expected times); creating a flight, or editing one onto another aircraft or to new times, that breaks this is refused with `409`. An edit that keeps the aircraft and times (price, number) is not checked, so another flight delayed into its slot does not block it. A delay is a fact and is always accepted: when it runs into the aircraft's next flight, `AIRCRAFT_CONFLICT flight=<number> aircraft=<tail> overlaps=<other>` is logged at WARN for ops
 
 **`Reservation`** — passenger + flight + cabin class + seat + PNR
 - Status: `PENDING → CONFIRMED → CHECKED_IN`
