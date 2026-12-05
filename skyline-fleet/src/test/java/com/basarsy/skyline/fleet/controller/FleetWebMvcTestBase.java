@@ -8,6 +8,7 @@ import com.basarsy.skyline.common.security.JwtAuthenticationEntryPoint;
 import com.basarsy.skyline.common.security.JwtAuthenticationFilter;
 import com.basarsy.skyline.common.security.JwtService;
 import com.basarsy.skyline.common.security.SkylineUserDetails;
+import com.basarsy.skyline.common.security.TestJwtTokens;
 import com.basarsy.skyline.fleet.service.AircraftService;
 import com.basarsy.skyline.fleet.service.AircraftTypeService;
 import java.util.List;
@@ -35,9 +36,6 @@ abstract class FleetWebMvcTestBase {
     @Autowired
     protected MockMvc mvc;
 
-    @Autowired
-    private JwtService jwtService;
-
     @MockitoBean
     protected AircraftService aircraftService;
 
@@ -52,6 +50,6 @@ abstract class FleetWebMvcTestBase {
     protected String bearer(String role) {
         var user = new SkylineUserDetails(UUID.randomUUID(), "user@skyline.test", null,
                 List.of(new SimpleGrantedAuthority(role)));
-        return "Bearer " + jwtService.generateAccessToken(user);
+        return "Bearer " + TestJwtTokens.accessToken(user);
     }
 }

@@ -17,6 +17,11 @@
 			<artifactId>skyline-common</artifactId>
 		</dependency>
 		<dependency>
+			<groupId>com.basarsy</groupId>
+			<artifactId>skyline-common</artifactId>
+			<type>test-jar</type>
+		</dependency>
+		<dependency>
 			<groupId>org.flywaydb</groupId>
 			<artifactId>flyway-core</artifactId>
 		</dependency>

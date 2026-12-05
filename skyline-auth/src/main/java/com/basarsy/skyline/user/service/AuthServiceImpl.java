@@ -15,6 +15,7 @@ import com.basarsy.skyline.user.entity.UserRole;
 import com.basarsy.skyline.user.repository.DeviceTokenRepository;
 import com.basarsy.skyline.user.repository.RefreshTokenRepository;
 import com.basarsy.skyline.user.repository.UserRepository;
+import com.basarsy.skyline.user.security.JwtSigner;
 import com.basarsy.skyline.user.security.SkylineUserDetails;
 import com.basarsy.skyline.user.security.SkylineUserDetailsService;
 import java.security.SecureRandom;
@@ -72,6 +73,7 @@ public class AuthServiceImpl implements AuthService {
     private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
     private final JwtService jwtService;
+    private final JwtSigner jwtSigner;
     private final SkylineUserDetailsService userDetailsService;
     private final RefreshTokenRepository refreshTokenRepository;
     private final DeviceTokenRepository deviceTokenRepository;
@@ -237,11 +239,11 @@ public class AuthServiceImpl implements AuthService {
             String deviceToken) {
         var tokenId = UUID.randomUUID();
         refreshTokenRepository.save(new RefreshToken(
-                tokenId, userDetails.getId(), familyId, now, now.plus(jwtService.refreshTokenExpiry())));
+                tokenId, userDetails.getId(), familyId, now, now.plus(jwtSigner.refreshTokenExpiry())));
 
-        var accessToken = jwtService.generateAccessToken(userDetails);
-        var refreshToken = jwtService.generateRefreshToken(userDetails, tokenId);
-        return new AuthResponse(accessToken, refreshToken, "Bearer", jwtService.accessTokenExpirySeconds(),
+        var accessToken = jwtSigner.generateAccessToken(userDetails);
+        var refreshToken = jwtSigner.generateRefreshToken(userDetails, tokenId);
+        return new AuthResponse(accessToken, refreshToken, "Bearer", jwtSigner.accessTokenExpirySeconds(),
                 deviceToken);
     }
 

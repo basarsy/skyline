@@ -59,7 +59,8 @@ skyline:
     cleanup-interval: PT1H
 
 jwt:
-  secret: ${JWT_SECRET}
+  # Verify only: the private key that signs tokens is skyline-auth's alone.
+  public-key: ${JWT_PUBLIC_KEY}
 
 fleet:
   service:

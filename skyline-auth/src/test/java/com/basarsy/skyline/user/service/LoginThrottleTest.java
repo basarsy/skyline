@@ -7,6 +7,8 @@ import com.basarsy.skyline.common.config.JpaAuditingConfig;
 import com.basarsy.skyline.common.exception.SkylineException;
 import com.basarsy.skyline.common.security.JwtProperties;
 import com.basarsy.skyline.common.security.JwtService;
+import com.basarsy.skyline.common.security.TestJwtKeys;
+import com.basarsy.skyline.user.config.JwtSigningProperties;
 import com.basarsy.skyline.user.config.RefreshTokenProperties;
 import com.basarsy.skyline.user.dto.AuthResponse;
 import com.basarsy.skyline.user.dto.LoginRequest;
@@ -16,6 +18,7 @@ import com.basarsy.skyline.user.entity.UserRole;
 import com.basarsy.skyline.user.repository.DeviceTokenRepository;
 import com.basarsy.skyline.user.repository.RefreshTokenRepository;
 import com.basarsy.skyline.user.repository.UserRepository;
+import com.basarsy.skyline.user.security.JwtSigner;
 import com.basarsy.skyline.user.security.SkylineUserDetailsService;
 import java.time.Duration;
 import java.time.Instant;
@@ -77,9 +80,11 @@ class LoginThrottleTest {
         var userDetailsService = new SkylineUserDetailsService(users);
         var provider = new DaoAuthenticationProvider(userDetailsService);
         provider.setPasswordEncoder(passwordEncoder);
-        var jwtService = new JwtService(
-                new JwtProperties("test-secret-key-at-least-32-characters-long", 60_000, 600_000));
-        authService = new AuthServiceImpl(users, passwordEncoder, new ProviderManager(provider), jwtService,
+        var jwtProperties = new JwtProperties(TestJwtKeys.PUBLIC_KEY_PEM);
+        var jwtSigner = new JwtSigner(jwtProperties,
+                new JwtSigningProperties(TestJwtKeys.PRIVATE_KEY_PEM, 60_000, 600_000));
+        authService = new AuthServiceImpl(users, passwordEncoder, new ProviderManager(provider),
+                new JwtService(jwtProperties), jwtSigner,
                 userDetailsService, refreshTokens, devices, new RefreshTokenProperties(Duration.ofSeconds(30)), clock);
         owner = account("owner");
         other = account("other");

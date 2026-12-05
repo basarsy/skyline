@@ -1,11 +1,9 @@
 spring:
+  config:
+    # The TEST ONLY JWT public key, from skyline-common's test-jar (TestJwtKeys).
+    import: classpath:test-only-jwt-public-key.yml
   cache:
     type: none
-
-jwt:
-  secret: test-secret-key-at-least-32-characters-long
-  access-token-expiry-ms: 900000
-  refresh-token-expiry-ms: 604800000
 
 skyline:
   internal:

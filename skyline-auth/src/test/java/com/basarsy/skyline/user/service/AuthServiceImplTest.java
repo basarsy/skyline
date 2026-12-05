@@ -15,6 +15,8 @@ import static org.mockito.Mockito.when;
 import com.basarsy.skyline.common.exception.SkylineException;
 import com.basarsy.skyline.common.security.JwtProperties;
 import com.basarsy.skyline.common.security.JwtService;
+import com.basarsy.skyline.common.security.TestJwtKeys;
+import com.basarsy.skyline.user.config.JwtSigningProperties;
 import com.basarsy.skyline.user.config.RefreshTokenProperties;
 import com.basarsy.skyline.user.dto.AuthResponse;
 import com.basarsy.skyline.user.dto.LoginRequest;
@@ -25,6 +27,7 @@ import com.basarsy.skyline.user.entity.UserRole;
 import com.basarsy.skyline.user.repository.DeviceTokenRepository;
 import com.basarsy.skyline.user.repository.RefreshTokenRepository;
 import com.basarsy.skyline.user.repository.UserRepository;
+import com.basarsy.skyline.user.security.JwtSigner;
 import com.basarsy.skyline.user.security.SkylineUserDetails;
 import com.basarsy.skyline.user.security.SkylineUserDetailsService;
 import java.time.Duration;
@@ -52,8 +55,9 @@ class AuthServiceImplTest {
     private static final UUID USER_ID = UUID.randomUUID();
 
     private final MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
-    private final JwtService jwtService =
-            new JwtService(new JwtProperties("test-secret-key-at-least-32-characters-long", 60_000, 600_000));
+    private final JwtService jwtService = new JwtService(new JwtProperties(TestJwtKeys.PUBLIC_KEY_PEM));
+    private final JwtSigner jwtSigner = new JwtSigner(new JwtProperties(TestJwtKeys.PUBLIC_KEY_PEM),
+            new JwtSigningProperties(TestJwtKeys.PRIVATE_KEY_PEM, 60_000, 600_000));
     private final AuthenticationManager authenticationManager = mock(AuthenticationManager.class);
     private final SkylineUserDetailsService userDetailsService = mock(SkylineUserDetailsService.class);
     private final UserRepository userRepository = mock(UserRepository.class);
@@ -61,7 +65,7 @@ class AuthServiceImplTest {
     private final Map<UUID, RefreshToken> tokens = new HashMap<>();
     private final RefreshTokenRepository refreshTokenRepository = mock(RefreshTokenRepository.class);
     private final AuthServiceImpl authService = new AuthServiceImpl(
-            userRepository, mock(PasswordEncoder.class), authenticationManager, jwtService,
+            userRepository, mock(PasswordEncoder.class), authenticationManager, jwtService, jwtSigner,
             userDetailsService, refreshTokenRepository, mock(DeviceTokenRepository.class),
             new RefreshTokenProperties(Duration.ofSeconds(30)), clock);
 
@@ -227,8 +231,8 @@ class AuthServiceImplTest {
     void untrackedOrForeignRefreshTokensAreRejected() {
         SkylineUserDetails user = userDetails(true);
 
-        assertUnauthorized(() -> refresh(jwtService.generateRefreshToken(user, UUID.randomUUID())));
-        assertUnauthorized(() -> refresh(jwtService.generateAccessToken(user)));
+        assertUnauthorized(() -> refresh(jwtSigner.generateRefreshToken(user, UUID.randomUUID())));
+        assertUnauthorized(() -> refresh(jwtSigner.generateAccessToken(user)));
         assertUnauthorized(() -> refresh("not-a-jwt"));
     }
 
@@ -252,8 +256,8 @@ class AuthServiceImplTest {
                 new RefreshTokenRequest(null),
                 new RefreshTokenRequest(" "),
                 new RefreshTokenRequest("not-a-jwt"),
-                new RefreshTokenRequest(jwtService.generateAccessToken(user)),
-                new RefreshTokenRequest(jwtService.generateRefreshToken(user, UUID.randomUUID()))}) {
+                new RefreshTokenRequest(jwtSigner.generateAccessToken(user)),
+                new RefreshTokenRequest(jwtSigner.generateRefreshToken(user, UUID.randomUUID()))}) {
             assertThatCode(() -> authService.logout(request)).doesNotThrowAnyException();
         }
     }

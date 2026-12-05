@@ -19,12 +19,15 @@ import com.basarsy.skyline.common.security.JwtAuthenticationEntryPoint;
 import com.basarsy.skyline.common.security.JwtAuthenticationFilter;
 import com.basarsy.skyline.common.security.JwtService;
 import com.basarsy.skyline.common.security.SkylineUserDetails;
+import com.basarsy.skyline.common.security.TestJwtKeys;
+import com.basarsy.skyline.user.config.JwtSigningConfig;
 import com.basarsy.skyline.user.dto.AuthResponse;
 import com.basarsy.skyline.user.dto.CreateUserRequest;
 import com.basarsy.skyline.user.dto.LoginRequest;
 import com.basarsy.skyline.user.dto.RefreshTokenRequest;
 import com.basarsy.skyline.user.dto.UserResponse;
 import com.basarsy.skyline.user.entity.UserRole;
+import com.basarsy.skyline.user.security.JwtSigner;
 import com.basarsy.skyline.user.service.AuthService;
 import com.basarsy.skyline.user.service.UserService;
 import java.util.List;
@@ -44,9 +47,12 @@ import org.springframework.test.web.servlet.MockMvc;
 /** /auth/me and /users through the real security chain with real JWTs. */
 @WebMvcTest({AuthController.class, UserController.class})
 @Import({SecurityConfig.class, GlobalExceptionHandler.class, JwtService.class, JwtAuthenticationFilter.class,
-        InternalServiceAuthenticationFilter.class, JwtAuthenticationEntryPoint.class, JwtAccessDeniedHandler.class})
+        InternalServiceAuthenticationFilter.class, JwtAuthenticationEntryPoint.class, JwtAccessDeniedHandler.class,
+        JwtSigningConfig.class})
 @TestPropertySource(properties = {
-        "jwt.secret=test-secret-key-at-least-32-characters-long",
+        "jwt.public-key=" + TestJwtKeys.PUBLIC_KEY_PEM,
+        "jwt.private-key=" + TestJwtKeys.PRIVATE_KEY_PEM,
+        "jwt.access-token-expiry-ms=900000",
         "skyline.internal.api-key=test-internal-api-key-at-least-32-chars"})
 class UserEndpointsSecurityTest {
 
@@ -56,7 +62,7 @@ class UserEndpointsSecurityTest {
     private MockMvc mvc;
 
     @Autowired
-    private JwtService jwtService;
+    private JwtSigner jwtSigner;
 
     @MockitoBean
     private UserService userService;
@@ -187,6 +193,6 @@ class UserEndpointsSecurityTest {
 
     private String bearer(String role) {
         var user = new SkylineUserDetails(ME, "me@skyline.test", null, List.of(new SimpleGrantedAuthority(role)));
-        return "Bearer " + jwtService.generateAccessToken(user);
+        return "Bearer " + jwtSigner.generateAccessToken(user);
     }
 }

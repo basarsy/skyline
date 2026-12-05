@@ -61,7 +61,8 @@ skyline:
     check-in-reminder-interval: PT1M
 
 jwt:
-  secret: ${JWT_SECRET}
+  # Verify only: the private key that signs tokens is skyline-auth's alone.
+  public-key: ${JWT_PUBLIC_KEY}
 
 management:
   health:

@@ -17,6 +17,7 @@ import com.basarsy.skyline.common.security.JwtAuthenticationEntryPoint;
 import com.basarsy.skyline.common.security.JwtAuthenticationFilter;
 import com.basarsy.skyline.common.security.JwtService;
 import com.basarsy.skyline.common.security.SkylineUserDetails;
+import com.basarsy.skyline.common.security.TestJwtTokens;
 import com.basarsy.skyline.reservation.dto.ReservationResponse;
 import com.basarsy.skyline.reservation.service.ReservationCheckInService;
 import com.basarsy.skyline.reservation.service.ReservationService;
@@ -52,9 +53,6 @@ class ReservationControllerValidationTest {
 
     @Autowired
     private MockMvc mvc;
-
-    @Autowired
-    private JwtService jwtService;
 
     @MockitoBean
     private ReservationService reservationService;
@@ -143,6 +141,6 @@ class ReservationControllerValidationTest {
     private String passengerBearer() {
         var user = new SkylineUserDetails(UUID.randomUUID(), "pax@skyline.test", null,
                 List.of(new SimpleGrantedAuthority("ROLE_PASSENGER")));
-        return "Bearer " + jwtService.generateAccessToken(user);
+        return "Bearer " + TestJwtTokens.accessToken(user);
     }
 }

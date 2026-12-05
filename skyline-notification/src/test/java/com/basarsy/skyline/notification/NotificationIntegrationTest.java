@@ -12,8 +12,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.basarsy.skyline.common.security.JwtService;
 import com.basarsy.skyline.common.security.SkylineUserDetails;
+import com.basarsy.skyline.common.security.TestJwtTokens;
 import com.basarsy.skyline.notification.event.BookingEvent;
 import com.basarsy.skyline.notification.event.FlightChange;
 import com.basarsy.skyline.notification.repository.RecipientRepository;
@@ -74,7 +74,6 @@ class NotificationIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate transactions;
     @Autowired MockMvc mvc;
-    @Autowired JwtService jwtService;
 
     UUID userId;
     UUID flightId;
@@ -560,6 +559,6 @@ class NotificationIntegrationTest {
     String bearer(UUID user) {
         var details = new SkylineUserDetails(user, "user@skyline.test", null,
                 List.of(new SimpleGrantedAuthority("ROLE_PASSENGER")));
-        return "Bearer " + jwtService.generateAccessToken(details);
+        return "Bearer " + TestJwtTokens.accessToken(details);
     }
 }

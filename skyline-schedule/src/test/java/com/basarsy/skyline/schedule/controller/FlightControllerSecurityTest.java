@@ -19,6 +19,7 @@ import com.basarsy.skyline.common.security.JwtAuthenticationEntryPoint;
 import com.basarsy.skyline.common.security.JwtAuthenticationFilter;
 import com.basarsy.skyline.common.security.JwtService;
 import com.basarsy.skyline.common.security.SkylineUserDetails;
+import com.basarsy.skyline.common.security.TestJwtTokens;
 import com.basarsy.skyline.schedule.dto.FlightBoardFilter;
 import com.basarsy.skyline.schedule.dto.FlightResponse;
 import com.basarsy.skyline.schedule.entity.FlightStatus;
@@ -53,9 +54,6 @@ class FlightControllerSecurityTest {
 
     @Autowired
     private MockMvc mvc;
-
-    @Autowired
-    private JwtService jwtService;
 
     @MockitoBean
     private FlightService flightService;
@@ -180,6 +178,6 @@ class FlightControllerSecurityTest {
     private String bearer(String role) {
         var user = new SkylineUserDetails(UUID.randomUUID(), "user@skyline.test", null,
                 List.of(new SimpleGrantedAuthority(role)));
-        return "Bearer " + jwtService.generateAccessToken(user);
+        return "Bearer " + TestJwtTokens.accessToken(user);
     }
 }
