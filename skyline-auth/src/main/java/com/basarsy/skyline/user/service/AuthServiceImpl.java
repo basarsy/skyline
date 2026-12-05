@@ -8,17 +8,22 @@ import com.basarsy.skyline.user.dto.LoginRequest;
 import com.basarsy.skyline.user.dto.RefreshTokenRequest;
 import com.basarsy.skyline.user.dto.RegisterRequest;
 import com.basarsy.skyline.user.dto.UserResponse;
+import com.basarsy.skyline.user.entity.DeviceToken;
 import com.basarsy.skyline.user.entity.RefreshToken;
 import com.basarsy.skyline.user.entity.User;
 import com.basarsy.skyline.user.entity.UserRole;
+import com.basarsy.skyline.user.repository.DeviceTokenRepository;
 import com.basarsy.skyline.user.repository.RefreshTokenRepository;
 import com.basarsy.skyline.user.repository.UserRepository;
 import com.basarsy.skyline.user.security.SkylineUserDetails;
 import com.basarsy.skyline.user.security.SkylineUserDetailsService;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Base64;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -36,16 +41,30 @@ import org.springframework.transaction.annotation.Transactional;
 public class AuthServiceImpl implements AuthService {
 
     /**
-     * Wrong passwords in a row that lock an account, and for how long. The gateway limits attempts per client IP;
-     * this stops one account being guessed at from many addresses. Short enough that someone locking another
-     * person's account out on purpose only delays them.
+     * The login delay. The gateway limits attempts per client IP; this stops one account being guessed at from many
+     * addresses. After this many wrong passwords in a row, each further one holds the account off for 1, 2, 4, ...
+     * seconds, at most MAX_LOGIN_DELAY: slow enough to stop guessing, never a lockout. And it holds off unknown
+     * devices only, so someone failing on purpose with another person's email can't keep its owner out (see
+     * MAX_DEVICE_FAILURES).
      */
-    static final int MAX_LOGIN_ATTEMPTS = 10;
-    static final Duration LOCKOUT = Duration.ofMinutes(15);
+    static final int FREE_LOGIN_FAILURES = 5;
+    static final Duration MAX_LOGIN_DELAY = Duration.ofSeconds(30);
+
+    /**
+     * A login with a known device's token skips the account's delay, and its failures don't count toward it. They
+     * are limited per token instead: this many wrong passwords in a row revoke the token, so a stolen one is good
+     * for no more guesses than this.
+     */
+    static final int MAX_DEVICE_FAILURES = 10;
+
+    /** Known devices kept per account; logging in from a new one forgets the least recently used beyond this. */
+    static final int MAX_DEVICES_PER_USER = 20;
+
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     /**
      * A hash of nothing in particular, made by this service's own encoder (so the same cost as a real check):
-     * checked against while an account is locked. Made on first use.
+     * checked against while an account is held off. Made on first use.
      */
     private volatile String timingHash;
 
@@ -55,6 +74,7 @@ public class AuthServiceImpl implements AuthService {
     private final JwtService jwtService;
     private final SkylineUserDetailsService userDetailsService;
     private final RefreshTokenRepository refreshTokenRepository;
+    private final DeviceTokenRepository deviceTokenRepository;
     private final RefreshTokenProperties refreshTokenProperties;
     private final Clock clock;
 
@@ -83,15 +103,17 @@ public class AuthServiceImpl implements AuthService {
         var email = request.email().trim().toLowerCase(Locale.ROOT);
         var now = LocalDateTime.now(clock);
         var account = userRepository.findByEmail(email);
+        var device = knownDevice(request.deviceToken(), account, now);
         // Each attempt is claimed (counted) before its password is checked, atomically, so a burst of parallel
-        // guesses can't all be checked before the lock is written: at most MAX_LOGIN_ATTEMPTS per lock.
-        boolean allowed = account
-                .map(user -> userRepository.claimLoginAttempt(user.getId(), MAX_LOGIN_ATTEMPTS, now,
-                        now.plus(LOCKOUT)) == 1)
+        // guesses can't all be checked before the delay is written: one per window. A known device's attempt was
+        // claimed against its own token instead (in knownDevice), and isn't held off.
+        boolean allowed = device.isPresent() || account
+                .map(user -> userRepository.claimLoginAttempt(user.getId(), FREE_LOGIN_FAILURES,
+                        MAX_LOGIN_DELAY.toSeconds(), now) == 1)
                 .orElse(true);
         if (!allowed) {
-            // Locked: the same answer as a wrong password, after a password hash's worth of work, so neither the
-            // account nor its lock shows (not even in the response time). The password itself isn't checked.
+            // Held off: the same answer as a wrong password, after a password hash's worth of work, so neither the
+            // account nor its delay shows (not even in the response time). The password itself isn't checked.
             if (timingHash == null) {
                 timingHash = passwordEncoder.encode(UUID.randomUUID().toString());
             }
@@ -102,14 +124,52 @@ public class AuthServiceImpl implements AuthService {
             authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(email, request.password()));
         } catch (AuthenticationException ex) {
+            device.ifPresent(token -> deviceTokenRepository.revokeIfExhausted(token.getId(), MAX_DEVICE_FAILURES));
             // Bad password, unknown user and disabled account all get the same answer (no account enumeration).
             // BadCredentialsException alone let DisabledException escape.
             throw invalidCredentials();
         }
         account.ifPresent(user -> userRepository.clearFailedLogins(user.getId(), now));
 
+        var userDetails = userDetailsService.loadUserByUsername(email);
+        var deviceToken = rememberDevice(userDetails.getId(), device, now);
         // A login starts a new token family.
-        return issueTokens(userDetailsService.loadUserByUsername(email), UUID.randomUUID(), now);
+        return issueTokens(userDetails, UUID.randomUUID(), now, deviceToken);
+    }
+
+    /**
+     * The known device this attempt comes from: the presented token is one of this account's, recently used, and
+     * still has attempts left, one of which this claims (atomically, like the account's). Empty for anything else,
+     * which then counts as an unknown device. The token is looked up even when the account doesn't exist, so the
+     * query doesn't tell them apart.
+     */
+    private Optional<DeviceToken> knownDevice(String presented, Optional<User> account, LocalDateTime now) {
+        if (presented == null || presented.isBlank()) {
+            return Optional.empty();
+        }
+        var userId = account.map(User::getId).orElse(null);
+        return deviceTokenRepository.findByTokenHash(DeviceToken.hash(presented))
+                .filter(token -> token.getUserId().equals(userId) && token.isUsableAt(now))
+                .filter(token -> deviceTokenRepository.claimLoginAttempt(token.getId(), MAX_DEVICE_FAILURES) == 1);
+    }
+
+    /**
+     * A new device token for the browser that just logged in: a known device's row takes it in place of the one it
+     * sent, anything else becomes a new known device. Only its hash is stored.
+     */
+    private String rememberDevice(UUID userId, Optional<DeviceToken> known, LocalDateTime now) {
+        var bytes = new byte[32];
+        RANDOM.nextBytes(bytes);
+        var token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        var hash = DeviceToken.hash(token);
+        // 0 if the row was deleted meanwhile (cleanup, or pushed out by a newer device).
+        boolean rotated = known.map(device -> deviceTokenRepository.rotate(device.getId(), hash, now) == 1)
+                .orElse(false);
+        if (!rotated) {
+            deviceTokenRepository.save(new DeviceToken(UUID.randomUUID(), userId, hash, now));
+            deviceTokenRepository.keepNewest(userId, MAX_DEVICES_PER_USER);
+        }
+        return token;
     }
 
     private static SkylineException invalidCredentials() {
@@ -143,7 +203,7 @@ public class AuthServiceImpl implements AuthService {
             // A concurrent refresh with the same token won the race a moment ago: same as a reuse within the grace.
             throw invalidRefreshToken();
         }
-        return issueTokens(userDetails, stored.getFamilyId(), now);
+        return issueTokens(userDetails, stored.getFamilyId(), now, null);
     }
 
     @Override
@@ -172,14 +232,17 @@ public class AuthServiceImpl implements AuthService {
                 token.getUserId(), revoked, token.getFamilyId());
     }
 
-    private AuthResponse issueTokens(SkylineUserDetails userDetails, UUID familyId, LocalDateTime now) {
+    /** {@code deviceToken} only on a login. */
+    private AuthResponse issueTokens(SkylineUserDetails userDetails, UUID familyId, LocalDateTime now,
+            String deviceToken) {
         var tokenId = UUID.randomUUID();
         refreshTokenRepository.save(new RefreshToken(
                 tokenId, userDetails.getId(), familyId, now, now.plus(jwtService.refreshTokenExpiry())));
 
         var accessToken = jwtService.generateAccessToken(userDetails);
         var refreshToken = jwtService.generateRefreshToken(userDetails, tokenId);
-        return new AuthResponse(accessToken, refreshToken, "Bearer", jwtService.accessTokenExpirySeconds());
+        return new AuthResponse(accessToken, refreshToken, "Bearer", jwtService.accessTokenExpirySeconds(),
+                deviceToken);
     }
 
     private static SkylineException invalidRefreshToken() {

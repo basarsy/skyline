@@ -19,7 +19,10 @@ import com.basarsy.skyline.common.security.JwtAuthenticationEntryPoint;
 import com.basarsy.skyline.common.security.JwtAuthenticationFilter;
 import com.basarsy.skyline.common.security.JwtService;
 import com.basarsy.skyline.common.security.SkylineUserDetails;
+import com.basarsy.skyline.user.dto.AuthResponse;
 import com.basarsy.skyline.user.dto.CreateUserRequest;
+import com.basarsy.skyline.user.dto.LoginRequest;
+import com.basarsy.skyline.user.dto.RefreshTokenRequest;
 import com.basarsy.skyline.user.dto.UserResponse;
 import com.basarsy.skyline.user.entity.UserRole;
 import com.basarsy.skyline.user.service.AuthService;
@@ -155,6 +158,31 @@ class UserEndpointsSecurityTest {
                         .content("{\"email\":\"ops@skyline.test\",\"password\":\"" + "x".repeat(73) + "\",\"role\":\"STAFF\"}"))
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(authService, userService);
+    }
+
+    @Test
+    void loginTakesAndReturnsTheDeviceTokenWhichARefreshLeavesOut() throws Exception {
+        when(authService.login(new LoginRequest("pax@skyline.test", "long-enough-password", "known-device")))
+                .thenReturn(new AuthResponse("access", "refresh", "Bearer", 900, "next-device-token"));
+        when(authService.refresh(new RefreshTokenRequest("refresh")))
+                .thenReturn(new AuthResponse("access", "refresh-2", "Bearer", 900, null));
+
+        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON).content(
+                        "{\"email\":\"pax@skyline.test\",\"password\":\"long-enough-password\",\"deviceToken\":\"known-device\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.deviceToken").value("next-device-token"));
+        mvc.perform(post("/api/v1/auth/refresh").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"refresh\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.deviceToken").doesNotExist());
+    }
+
+    @Test
+    void anOversizedDeviceTokenIsA400() throws Exception {
+        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON).content(
+                        "{\"email\":\"pax@skyline.test\",\"password\":\"pw\",\"deviceToken\":\"" + "x".repeat(65) + "\"}"))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(authService);
     }
 
     private String bearer(String role) {

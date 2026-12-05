@@ -263,8 +263,14 @@ Base path: `/api/v1`
 ### Auth (skyline-auth · :8083)
 ```
 POST   /auth/register              Register passenger
-POST   /auth/login                 Login → JWT (10 wrong passwords in a row lock the account for 15 min;
-                                   a locked account gets the same 401 as a wrong password)
+POST   /auth/login                 Login → JWT. After 5 wrong passwords in a row, each further one makes the
+                                   account wait 1, 2, 4, ... s (at most 30 s) before the next attempt is
+                                   checked; an attempt during the wait gets the same 401 as a wrong password.
+                                   Never a lockout: a successful login returns a `deviceToken` for that
+                                   browser, and a login sending it (optional `deviceToken` field) skips the
+                                   wait (the password is still checked), so failures by someone else can't
+                                   keep the owner out. 10 wrong passwords in a row with one device token
+                                   revoke it; tokens unused for 90 days expire; 20 kept per account
 POST   /auth/refresh               Refresh token
 GET    /auth/me                    Current user                [any authenticated]
 ```

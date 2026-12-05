@@ -29,11 +29,14 @@ public class User extends BaseEntity {
     @Column(name = "is_enabled", nullable = false)
     private boolean enabled = true;
 
-    /** Wrong passwords in a row since the last successful login or lockout. */
+    /** Wrong passwords in a row (from unknown devices) since the last successful login. */
     @Column(name = "failed_logins", nullable = false)
     private int failedLogins;
 
-    /** No login succeeds before this (UTC) after too many wrong passwords; null when not locked. */
+    /**
+     * No login attempt from an unknown device is checked before this (UTC), after more than a few wrong passwords
+     * in a row; null when not held off. See {@code UserRepository.claimLoginAttempt}.
+     */
     @Column(name = "locked_until")
     private LocalDateTime lockedUntil;
 }
