@@ -27,6 +27,7 @@ import com.basarsy.skyline.crew.repository.CrewMemberRepository;
 import com.basarsy.skyline.crew.repository.FlightCrewRepository;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -149,6 +150,85 @@ class CrewServiceImplTest {
 
         service.removeCrewFromFlight(boarding, member); // a mistake made while boarding can still be undone
         verify(assignments).deleteByFlightIdAndCrewMemberId(boarding, member);
+    }
+
+    // ------------------------------------------------------------------ the check before boarding and departure
+
+    @Test
+    void aRescheduledFlightOverlappingAnotherOfACrewMembersFlightsFailsTheCheckNamingBoth() {
+        UUID flightId = stubFlight(FlightStatus.SCHEDULED, DEPARTURE);
+        CrewMember captain = named(crewMember(CrewRole.CAPTAIN), "Ada", "Lovelace", "E100");
+        CrewMember firstOfficer = named(crewMember(CrewRole.FIRST_OFFICER), "Alan", "Turing", "E200");
+        rostered(flightId, captain, firstOfficer);
+        UUID other = UUID.randomUUID(); // moved (or delayed) into this flight's time after she was rostered
+        when(assignments.findByCrewMemberId(captain.getId()))
+                .thenReturn(List.of(assignment(flightId, captain), assignment(other, captain)));
+        when(scheduleClient.overlapping(new ScheduleClient.Overlap(flightId, List.of(other))))
+                .thenReturn(List.of("SK777"));
+
+        assertThatThrownBy(() -> service.validateCrewForFlight(flightId))
+                .isInstanceOfSatisfying(SkylineException.class, ex -> {
+                    assertThat(ex.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(ex.getMessage()).isEqualTo("Ada Lovelace (E100) also flies SK777 at that time");
+                });
+    }
+
+    @Test
+    void aLicenseExpiringBeforeTheDelayedDepartureFailsTheCheck() {
+        // Scheduled late on 1 June, now expected after midnight: the license is valid on the 1st only.
+        LocalDateTime departure = LocalDateTime.of(2030, 6, 1, 23, 0);
+        UUID flightId = UUID.randomUUID();
+        when(scheduleClient.getFlight(flightId)).thenReturn(FlightResponse.builder().id(flightId)
+                .flightNumber("SK100").status(FlightStatus.DELAYED).departureTime(departure)
+                .arrivalTime(departure.plusHours(4)).estimatedDepartureTime(departure.plusHours(2)).build());
+        CrewMember captain = named(crewMember(CrewRole.CAPTAIN), "Ada", "Lovelace", "E100");
+        CrewMember firstOfficer = named(crewMember(CrewRole.FIRST_OFFICER), "Alan", "Turing", "E200");
+        firstOfficer.setLicenseExpiryDate(LocalDate.of(2030, 6, 1));
+        rostered(flightId, captain, firstOfficer);
+
+        assertThatThrownBy(() -> service.validateCrewForFlight(flightId))
+                .isInstanceOfSatisfying(SkylineException.class, ex -> {
+                    assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(ex.getMessage()).isEqualTo(
+                            "Alan Turing (E200)'s license expires on 2030-06-01, before SK100 departs on 2030-06-02");
+                });
+    }
+
+    @Test
+    void aFitCrewWithNoOtherFlightThenPassesTheCheck() {
+        UUID flightId = stubFlight(FlightStatus.BOARDING, DEPARTURE);
+        CrewMember captain = named(crewMember(CrewRole.CAPTAIN), "Ada", "Lovelace", "E100");
+        CrewMember firstOfficer = named(crewMember(CrewRole.FIRST_OFFICER), "Alan", "Turing", "E200");
+        rostered(flightId, captain, firstOfficer);
+        UUID other = UUID.randomUUID();
+        when(assignments.findByCrewMemberId(captain.getId()))
+                .thenReturn(List.of(assignment(flightId, captain), assignment(other, captain)));
+
+        service.validateCrewForFlight(flightId);
+
+        verify(scheduleClient).overlapping(new ScheduleClient.Overlap(flightId, List.of(other)));
+    }
+
+    @Test
+    void aFlightWithoutBothPilotsFailsTheCheck() {
+        UUID flightId = stubFlight(FlightStatus.SCHEDULED, DEPARTURE);
+        rostered(flightId, crewMember(CrewRole.CAPTAIN));
+
+        assertThatThrownBy(() -> service.validateCrewForFlight(flightId))
+                .isInstanceOf(SkylineException.class)
+                .hasMessageContaining("CAPTAIN and one FIRST_OFFICER");
+    }
+
+    private void rostered(UUID flightId, CrewMember... crew) {
+        when(assignments.findByFlightId(flightId))
+                .thenReturn(Arrays.stream(crew).map(member -> assignment(flightId, member)).toList());
+    }
+
+    private static CrewMember named(CrewMember member, String firstName, String lastName, String employeeNumber) {
+        member.setFirstName(firstName);
+        member.setLastName(lastName);
+        member.setEmployeeNumber(employeeNumber);
+        return member;
     }
 
     private CrewMember crewMember(CrewRole role) {

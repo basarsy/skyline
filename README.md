@@ -106,7 +106,7 @@ Staff and admins get a separate console at `/ops`, gated by role: a passenger wh
 
 <img src=".github/screenshots/08-ops-board.png" alt="Operations flight board: counts per status, and a table of flights with route, times, aircraft, status, seats left and base price" width="100%" />
 
-**8. Run a flight.** The status machine (`SCHEDULED → BOARDING → DEPARTED → ARRIVED`, with `DELAYED` and `CANCELLED` branches) offers only the moves allowed from the current state. Boarding is refused until a captain and a first officer are assigned (the schedule service checks with the crew service). Cancelling is admin-only, and every booking on the flight is cancelled through a Kafka event.
+**8. Run a flight.** The status machine (`SCHEDULED → BOARDING → DEPARTED → ARRIVED`, with `DELAYED` and `CANCELLED` branches) offers only the moves allowed from the current state. Boarding and departure are refused until a captain and a first officer are assigned and no crew member is on another flight at the same time or past their license (the schedule service checks with the crew service, at the flights' current expected times). Cancelling is admin-only, and every booking on the flight is cancelled through a Kafka event.
 
 <img src=".github/screenshots/09-ops-flight.png" alt="Flight SK101 in the ops console: status steps, a crew manifest missing its captain and first officer, seat inventory, and a cancel section" width="100%" />
 
@@ -467,6 +467,7 @@ All endpoints return a consistent `ApiResponse<T>`:
 - Crew members cannot be double-assigned to overlapping flights (delayed flights count at their expected times; checked in one call to the schedule service, under a lock per crew member so two concurrent assignments can't both pass)
 - Crew is assigned or removed only until the flight departs (scheduled, delayed or boarding); from then on the manifest is fixed: it is the record of who flew
 - License expiry is validated at assignment time
+- Before boarding and departure the crew is checked again against where the flights are now (delays and reschedules included): the check fails, naming the crew member and the other flight, when one of them has another flight overlapping this one at the expected times, or a license that expires before the expected departure date
 
 **Delays and gates**
 - `departureTime`/`arrivalTime` are always the scheduled times. A delay sets `estimatedDepartureTime` (and the response derives `estimatedArrivalTime` by the same shift); lifting it, moving a DELAYED flight back to SCHEDULED, or rescheduling the flight clears it
