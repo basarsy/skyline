@@ -81,9 +81,13 @@ export function homeFor(role: UserResponse['role'] | undefined) {
   return role === 'STAFF' || role === 'ADMIN' ? '/ops/flights' : '/trips'
 }
 
-/** Only same-app paths are honoured as a post-login destination (no open redirects). */
+/**
+ * Only same-app paths are honoured as a post-login destination (no open redirects). A backslash is refused because
+ * browsers read "/\evil.com" as "//evil.com"; the origin check catches whatever else resolves off-site.
+ */
 export function safeNext(next: string | null | undefined): string | null {
-  if (!next || !next.startsWith('/') || next.startsWith('//')) return null
+  if (!next || !next.startsWith('/') || next.startsWith('//') || next.includes('\\')) return null
+  if (new URL(next, window.location.origin).origin !== window.location.origin) return null
   if (next.startsWith('/login') || next.startsWith('/register')) return null
   return next
 }
