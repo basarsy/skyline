@@ -207,6 +207,19 @@ class CrewServiceImplTest {
     }
 
     @Test
+    void anEmployeeNumberIsTrimmedBeforeTheUniquenessCheckAndBeforeSaving() {
+        when(members.existsByEmployeeNumberIgnoreCase("E100")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.addCrewMember(request(" E100 ")))
+                .isInstanceOf(SkylineException.class)
+                .hasMessage("Employee number already exists");
+
+        when(members.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        assertThat(service.addCrewMember(request("  E103 ")).employeeNumber()).isEqualTo("E103");
+        verify(members).existsByEmployeeNumberIgnoreCase("E103");
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void listingSortsByLastNameThenFirstName() {
         CrewMember member = new CrewMember();

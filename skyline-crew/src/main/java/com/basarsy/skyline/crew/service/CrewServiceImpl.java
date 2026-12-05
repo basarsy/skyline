@@ -51,7 +51,9 @@ public class CrewServiceImpl implements CrewService {
     public CrewMemberResponse addCrewMember(CrewMemberRequest request) {
         // The unique indexes still guard against a concurrent duplicate (409 from the global handler);
         // these checks just name the conflict.
-        if (crewMemberRepository.existsByEmployeeNumberIgnoreCase(request.employeeNumber())) {
+        // Trimmed first: " E100" would otherwise pass both the check and the LOWER() index as a different value.
+        String employeeNumber = request.employeeNumber().trim();
+        if (crewMemberRepository.existsByEmployeeNumberIgnoreCase(employeeNumber)) {
             throw new SkylineException("Employee number already exists", HttpStatus.CONFLICT);
         }
         if (crewMemberRepository.existsByUserId(request.userId())) {
@@ -60,6 +62,7 @@ public class CrewServiceImpl implements CrewService {
 
         CrewMember crewMember = crewMapper.toEntity(request);
         crewMember.setUserId(request.userId());
+        crewMember.setEmployeeNumber(employeeNumber);
 
         CrewMember saved = crewMemberRepository.save(crewMember);
         return crewMapper.toResponse(saved);
