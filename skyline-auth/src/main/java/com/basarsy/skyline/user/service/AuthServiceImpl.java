@@ -169,6 +169,8 @@ public class AuthServiceImpl implements AuthService {
                 .orElse(false);
         if (!rotated) {
             deviceTokenRepository.save(new DeviceToken(UUID.randomUUID(), userId, hash, now));
+            // A client that never sends its token (a script) adds a row per login and can push a browser's token
+            // out of the newest ones; that browser is then an unknown device again (at most the 30 s delay).
             deviceTokenRepository.keepNewest(userId, MAX_DEVICES_PER_USER);
         }
         return token;

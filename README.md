@@ -271,6 +271,9 @@ POST   /auth/login                 Login → JWT. After 5 wrong passwords in a r
                                    wait (the password is still checked), so failures by someone else can't
                                    keep the owner out. 10 wrong passwords in a row with one device token
                                    revoke it; tokens unused for 90 days expire; 20 kept per account
+                                   (newest first). A client that never sends a token (a script) adds one
+                                   per login and can push a browser's token out of those 20; that browser
+                                   is then an unknown device again (at most the 30 s wait)
 POST   /auth/refresh               Refresh token
 GET    /auth/me                    Current user                [any authenticated]
 ```
@@ -391,7 +394,7 @@ POST   /notifications/{id}/read    Mark one read (someone else's: 404)          
 POST   /notifications/read-all     Mark all read                                             [signed in]
 ```
 
-The confirmation, reminders and flight changes for a booking (`POST /reservations`, `POST /reservations/group`) are emailed to the booker's account address, which is left out of the public PNR view. A `contactEmail` in the request is ignored for passengers, so a free account can't have Skyline email someone else; only a STAFF or ADMIN caller's is used. Passenger first and last names must start with a letter and contain only letters (any script), combining marks, spaces, hyphens, apostrophes and periods, at most 128 characters; a period must be followed by a space or end the name ("J. R.", "Jr."), so a bare domain such as "evil.com", which mail clients turn into a link, is refused; passport number and nationality at most 64. Anything else is a 400 with field errors.
+The confirmation, reminders and flight changes for a booking (`POST /reservations`, `POST /reservations/group`) are emailed to the booker's account address, which is left out of the public PNR view. Both endpoints are PASSENGER-only, and a `contactEmail` in the request is ignored, so a free account can't have Skyline email someone else. (The reservation service would use a STAFF or ADMIN caller's `contactEmail`, but no staff booking endpoint is exposed over HTTP.) Passenger first and last names must start with a letter and contain only letters (any script), combining marks, spaces, hyphens, apostrophes and periods, at most 128 characters; a period must be followed by a space or end the name ("J. R.", "Jr."), so a bare domain such as "evil.com", which mail clients turn into a link, is refused; passport number and nationality at most 64. Anything else is a 400 with field errors.
 
 ### Dates and times
 

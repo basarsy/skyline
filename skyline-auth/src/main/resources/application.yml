@@ -32,7 +32,7 @@ skyline:
       password: ${SKYLINE_ADMIN_PASSWORD:}
 
 jwt:
-  # RS256: auth alone signs, with the private key; every service verifies with the public key (README, "Configuration").
+  # RS256: auth alone signs, with the private key; every service verifies with the public key (README, "JWT signing keys").
   public-key: ${JWT_PUBLIC_KEY}
   private-key: ${JWT_PRIVATE_KEY}
   access-token-expiry-ms: ${JWT_EXPIRY_MS:900000}
