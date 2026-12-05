@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 
 import { checkinApi } from '@/api/endpoints/checkin'
 import { reservationsApi } from '@/api/endpoints/reservations'
-import { checkinKeys, flightKeys, reservationKeys } from '@/api/query-keys'
+import { checkinKeys, flightKeys, reservationKeys, seatKeys } from '@/api/query-keys'
 import type { ReservationResponse } from '@/api/types'
 
 export const TRIPS_PAGE_SIZE = 50
@@ -56,6 +56,7 @@ export function useCancelReservation() {
         queryClient.invalidateQueries({ queryKey: reservationKeys.all }),
         reservation.flight && queryClient.invalidateQueries({ queryKey: flightKeys.detail(reservation.flight.id) }),
         queryClient.invalidateQueries({ queryKey: flightKeys.all, refetchType: 'none' }),
+        queryClient.invalidateQueries({ queryKey: seatKeys.all }),
       ])
     },
   })
